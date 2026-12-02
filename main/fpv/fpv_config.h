@@ -92,3 +92,5 @@
 #define FPV_BW_MARK_INNER_MHZ 9.0f
 #define FPV_BW_MARK_OUTER_MHZ 17.0f
 #define FPV_WF_ROW_MS 500       /* one waterfall row */
+#define FPV_FIXED_LO_DB -90     /* FIXED SCALE: spectrum axis and waterfall colours, dBFS */
+#define FPV_FIXED_HI_DB 0       /* full scale: nothing is cut off at the top */

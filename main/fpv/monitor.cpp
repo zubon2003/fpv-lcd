@@ -137,6 +137,7 @@ struct Settings {
     int8_t gain = FPV_DEFAULT_GAIN;
     uint8_t snr = FPV_DEFAULT_SNR_DB;   /* detection threshold */
     uint8_t rot180 = 0;                 /* screen and touch upside down (added later: older blobs lack it) */
+    uint8_t fixed_scale = 0;            /* spectrum axis and waterfall colours fixed (FPV_FIXED_*_DB) */
 };
 constexpr size_t SETTINGS_V3_SIZE = offsetof(Settings, rot180);
 constexpr uint8_t SINGLE_ON = 0x80;
@@ -914,6 +915,7 @@ static SetupView setup_view() {
     sv.clip_permille = s_clip_permille;
     sv.rx_errors = s_rx_errors;
     sv.rot180 = s_edit.rot180;
+    sv.fixed_scale = s_edit.fixed_scale;
     return sv;
 }
 
@@ -932,6 +934,10 @@ static bool on_setup_hit(SetupHit h) {
         s_edit.rot180 = s_set.rot180 = !s_set.rot180;
         settings_save();
         s_lcd.setRotation(lcd_rotation());
+        break;
+    case SH_SCALE:              /* at once (and saved), like ROTATE 180 */
+        s_edit.fixed_scale = s_set.fixed_scale = !s_set.fixed_scale;
+        settings_save();
         break;
     case SH_DONE: {
         bool regain = s_edit.gain != s_set.gain;
@@ -1027,6 +1033,11 @@ static void measure_and_level() {
         if (loud > -1e8f) s_st.wf_top = s_st.wf_top == s_st.wf_top ? s_st.wf_top + 0.2f * (loud - s_st.wf_top) : loud;
         s_view.wf_lo = floor_db - 3.0f;
         s_view.wf_hi = fmaxf(s_st.wf_top + 3.0f, floor_db + 25.0f);
+    }
+    if (s_set.fixed_scale) {
+        /* FIXED SCALE: the same range for both, whatever the floor and peaks */
+        s_view.y_lo = s_view.wf_lo = (float)FPV_FIXED_LO_DB;
+        s_view.y_hi = s_view.wf_hi = (float)FPV_FIXED_HI_DB;
     }
     s_view.sweeps_per_s = s_st.period_s > 0 ? 1.0f / s_st.period_s : 0.0f;
     s_view.rx_errors = s_rx_errors;
