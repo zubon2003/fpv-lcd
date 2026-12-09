@@ -85,6 +85,11 @@ footer { color: var(--muted); font-size: 0.85rem; display: grid; gap: 4px; }
     <p class="warn"><strong>つながらないとき：</strong>XIAO の BOOT を押したまま RESET を押して離し、BOOT を離してから、もう一度「書き込む」。他のアプリ（PC 版モニタ、ESP-WebSDR など）がポートを使っていたら閉じる。</p>
   </section>
 
+  <section aria-labelledby="h-splash">
+    <h2 id="h-splash">起動画面を変える</h2>
+    <p>電源を入れたときのロゴ画面は、好きな画像に書き換えられます：<a href="splash.html">起動画面の書き込み</a>（ファームを書き込んだあとで）。</p>
+  </section>
+
   <section aria-labelledby="h-manual">
     <h2 id="h-manual">コマンドで書く場合</h2>
     <p>ファイルを保存して esptool で 0x0 に書き込む：

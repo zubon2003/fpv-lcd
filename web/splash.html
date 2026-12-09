@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>起動画面の書き込み</title>
+<meta name="description" content="FPV バンドモニタ（液晶版）の起動画面を、好きな画像に書き換える">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&family=IBM+Plex+Sans+JP:wght@400;600;700&display=swap">
+<style>
+/* Same look as index.html: pick images, check the 480 x 320 preview, write. */
+:root {
+  --bg: #f3f5f2; --panel: #ffffff; --fg: #1d2420; --muted: #5d6a63; --line: #c9d2cc;
+  --accent: #b8641c; --accent-fg: #ffffff; --sel: #fbf1e7;
+  --warn-bg: #fff3d6; --warn-fg: #7a5000; --ok: #2f7d4a; --err: #b3261e;
+  --font-body: "IBM Plex Sans JP", "Hiragino Sans", "Yu Gothic UI", "Meiryo", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131815; --panel: #1b211d; --fg: #e3e9e5; --muted: #98a59d; --line: #34403a;
+    --accent: #e39248; --accent-fg: #1a120a; --sel: #2a2219;
+    --warn-bg: #3a2f14; --warn-fg: #f0c766; --ok: #7fd19b; --err: #f2b8b5; color-scheme: dark;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 16px; line-height: 1.7; }
+main { max-width: 760px; margin: 0 auto; padding-inline: 16px; padding-block: 40px 64px; display: grid; gap: 32px; }
+h1 { font-size: 1.7rem; line-height: 1.3; margin: 0 0 8px; text-wrap: balance; }
+h2 { font-size: 1.1rem; margin: 0 0 12px; }
+p { margin: 0; max-width: 65ch; }
+.lead, .note { color: var(--muted); }
+.note { font-size: 0.9rem; }
+code, .mono { font-family: var(--font-mono); font-size: 0.9em; }
+section { display: grid; gap: 12px; }
+.card { display: grid; gap: 14px; padding: 20px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line); }
+.btn { font: 600 1rem var(--font-body); padding: 10px 20px; border: 0; border-radius: 8px; background: var(--accent); color: var(--accent-fg); cursor: pointer; }
+.btn.sub { background: transparent; color: var(--accent); border: 1.5px solid var(--accent); }
+.btn:disabled { opacity: 0.45; cursor: default; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.mode-opt { position: relative; display: grid; gap: 2px; padding: 12px 14px; border: 1.5px solid var(--line); border-radius: 8px; cursor: pointer; }
+.mode-opt input { position: absolute; opacity: 0; pointer-events: none; }
+.mode-opt:has(input:checked) { border-color: var(--accent); background: var(--sel); }
+.mode-opt:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.mode-opt span { color: var(--muted); font-size: 0.88rem; }
+.card-in { display: grid; gap: 14px; }
+.card-in[hidden] { display: none; }
+.imgs { display: grid; gap: 8px; }
+.imgs:empty::before { content: "まだ画像がありません"; color: var(--muted); font-size: 0.9rem; }
+.img-item { display: grid; grid-template-columns: 56px 1fr auto; gap: 10px; align-items: center; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; }
+.img-item img { width: 56px; height: 40px; object-fit: contain; background: #000; border-radius: 3px; }
+.img-item .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.9rem; }
+.img-item button { font: 600 0.85rem var(--font-body); padding: 4px 9px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--fg); cursor: pointer; }
+.img-item button:disabled { opacity: 0.35; cursor: default; }
+label.field { display: grid; grid-template-columns: 9em 1fr auto; gap: 10px; align-items: center; font-size: 0.95rem; }
+label.field input[type=text] { font: 1rem var(--font-body); padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--fg); min-width: 0; }
+label.field input[type=range] { width: 100%; }
+.val { font-family: var(--font-mono); font-size: 0.9rem; min-width: 4ch; text-align: right; }
+.screen { width: 100%; max-width: 480px; aspect-ratio: 3 / 2; display: block; background: #000; border-radius: 6px; border: 8px solid #222; box-sizing: content-box; image-rendering: pixelated; }
+.warn { background: var(--warn-bg); color: var(--warn-fg); padding: 12px 14px; border-radius: 8px; max-width: 65ch; }
+.status { font-size: 0.95rem; min-height: 1.7em; }
+.status.ok { color: var(--ok); } .status.err { color: var(--err); }
+progress { width: 100%; max-width: 480px; height: 10px; accent-color: var(--accent); }
+pre.log { margin: 0; padding: 10px 12px; max-height: 160px; overflow: auto; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; font: 0.8rem/1.5 var(--font-mono); white-space: pre-wrap; }
+ol { margin: 0; padding-left: 1.4em; display: grid; gap: 8px; max-width: 65ch; }
+a { color: var(--accent); }
+footer { color: var(--muted); font-size: 0.85rem; }
+@media (max-width: 480px) { label.field { grid-template-columns: 1fr auto; } label.field > span:first-child { grid-column: 1 / -1; } }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>起動画面の書き込み</h1>
+    <p class="lead">FPV バンドモニタ（液晶版）の電源を入れたときの画面を、好きな画像に書き換えます。ファームはそのままで、起動画面だけを USB で書き込みます。</p>
+  </header>
+
+  <p class="warn"><strong>はじめに：</strong>起動画面の領域があるファームが必要です。古いファームのままなら、先に <a href="./">ファーム書き込みページ</a> で書き込んでください（1 回だけ）。ファームを更新しても、ここで書いた起動画面は消えません（「消去してから書き込む」を選んだときだけ消えます）。</p>
+
+  <section aria-labelledby="h-img">
+    <h2 id="h-img">1. 画像を選ぶ</h2>
+    <div class="card" role="radiogroup" aria-label="作り方">
+      <div class="modes">
+        <label class="mode-opt"><input type="radio" name="mode" value="full" checked><strong>480×320 の画像をそのまま使う</strong><span>作った画面（PNG など）を 1 枚。拡大・縮小せずに全画面へ。</span></label>
+        <label class="mode-opt"><input type="radio" name="mode" value="compose"><strong>ロゴを並べて作る</strong><span>画像を最大 3 枚、同じ高さで横に並べ、下に文字。</span></label>
+      </div>
+
+      <div id="full-box" class="card-in">
+        <div class="row">
+          <button class="btn sub" type="button" id="pick-full">480×320 の画像を選ぶ</button>
+          <input type="file" id="file-full" accept="image/png,image/*" hidden>
+          <span class="note" id="full-name">まだ選んでいません</span>
+        </div>
+        <p class="note" id="full-warn" hidden></p>
+      </div>
+
+      <div id="compose-box" class="card-in" hidden>
+        <div class="row">
+          <button class="btn sub" type="button" id="add">画像を追加</button>
+          <input type="file" id="file" accept="image/*" multiple hidden>
+          <span class="note">最大 3 枚。同じ高さで横に並べます。</span>
+        </div>
+        <div class="imgs" id="imgs"></div>
+        <label class="field"><span>画像の高さ</span><input type="range" id="height" min="40" max="320" step="2" value="120"><span class="val" id="height-v">120</span></label>
+        <label class="field"><span>下の文字</span><input type="text" id="caption" value="FPV band monitor  ESP32-C5" maxlength="60"><span></span></label>
+        <label class="field"><span>背景の色</span><input type="color" id="bg" value="#000000"><span></span></label>
+      </div>
+    </div>
+  </section>
+
+  <section aria-labelledby="h-preview">
+    <h2 id="h-preview">2. 見た目を確かめる</h2>
+    <canvas class="screen" id="screen" width="480" height="320" aria-label="起動画面のプレビュー（480×320）"></canvas>
+    <p class="note">液晶と同じ 480×320、色数（RGB565）に落として表示しています。画像が横に入りきらないときは、自動で小さくします。</p>
+    <div class="row"><button class="btn sub" type="button" id="png">PNG で保存</button></div>
+  </section>
+
+  <section aria-labelledby="h-write">
+    <h2 id="h-write">3. 書き込む</h2>
+    <div class="card">
+      <div class="row">
+        <button class="btn" type="button" id="write">起動画面を書き込む</button>
+        <button class="btn sub" type="button" id="reset">元の起動画面に戻す</button>
+      </div>
+      <progress id="prog" max="1" value="0" hidden></progress>
+      <p class="status" id="status" role="status"></p>
+      <details><summary class="note">ログ</summary><pre class="log" id="log"></pre></details>
+    </div>
+    <ol>
+      <li>XIAO ESP32-C5 を USB-C でパソコンにつなぐ（Chrome か Edge）。</li>
+      <li>「起動画面を書き込む」を押し、XIAO のポート（USB JTAG/serial debug unit）を選ぶ。</li>
+      <li>書き込みが終わると自動で再起動し、新しい起動画面が出ます。出ないときは RESET を 1 回押す。</li>
+    </ol>
+    <p class="warn"><strong>つながらないとき：</strong>XIAO の BOOT を押したまま RESET を押して離し、BOOT を離してからもう一度。PC 版モニタなど、ほかのアプリがポートを使っていたら閉じる。</p>
+  </section>
+
+  <footer>
+    <p><a href="./">ファーム書き込みページ</a> ・ ソース：<a href="https://github.com/zubon2003/fpv-lcd">zubon2003/fpv-lcd</a> ・ 書き込みは Espressif の <a href="https://github.com/espressif/esptool-js">esptool-js</a></p>
+  </footer>
+</main>
+
+<script type="module">
+import { ESPLoader, Transport } from "https://unpkg.com/esptool-js@0.7.1/bundle.js";
+
+const W = 480, H = 320, MAX_IMAGES = 3;
+const $ = (id) => document.getElementById(id);
+const screen = $("screen"), ctx = screen.getContext("2d");
+const images = [];   // { name, img, url }
+let full = null;     // { name, img, url } for the 480 x 320 mode
+
+const mode = () => document.querySelector('input[name="mode"]:checked').value;
+
+/* ---------- compose ---------- */
+
+function drawFull(g) {
+  g.fillStyle = "#000000";
+  g.fillRect(0, 0, W, H);
+  if (!full) return;
+  const iw = full.img.naturalWidth, ih = full.img.naturalHeight;
+  if (iw === W && ih === H) { g.drawImage(full.img, 0, 0); return; }
+  // not 480 x 320: fit inside, keep the aspect ratio, black around it
+  const k = Math.min(W / iw, H / ih), w = Math.round(iw * k), h = Math.round(ih * k);
+  g.imageSmoothingQuality = "high";
+  g.drawImage(full.img, Math.round((W - w) / 2), Math.round((H - h) / 2), w, h);
+}
+
+function compose() {
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const g = c.getContext("2d");
+  if (mode() === "full") { drawFull(g); toPanel(g); return; }
+  g.fillStyle = $("bg").value;
+  g.fillRect(0, 0, W, H);
+  const caption = $("caption").value.trim();
+  const capGap = caption ? 24 : 0;
+  let h = Math.min(+$("height").value, H - capGap - (caption ? 16 : 0));
+  if (images.length) {
+    // same height for all; shrink if they do not fit side by side
+    const widths = images.map((it) => it.img.naturalWidth * h / it.img.naturalHeight);
+    let total = widths.reduce((a, b) => a + b, 0);
+    if (total > W) { const k = W / total; h *= k; for (let i = 0; i < widths.length; i++) widths[i] *= k; total = W; }
+    const gap = (W - total) / (images.length + 1);
+    const y0 = Math.round((H - h - capGap) / 2);
+    g.imageSmoothingQuality = "high";
+    let x = gap;
+    images.forEach((it, i) => { g.drawImage(it.img, Math.round(x), y0, Math.round(widths[i]), Math.round(h)); x += widths[i] + gap; });
+    if (caption) drawCaption(g, caption, y0 + h + capGap);
+  } else if (caption) {
+    drawCaption(g, caption, H / 2);
+  }
+  toPanel(g);
+}
+
+// show it the way the panel will (RGB565)
+function toPanel(g) {
+  const d = g.getImageData(0, 0, W, H);
+  const p = d.data;
+  for (let i = 0; i < p.length; i += 4) {
+    p[i] = (p[i] & 0xf8) | (p[i] >> 5);
+    p[i + 1] = (p[i + 1] & 0xfc) | (p[i + 1] >> 6);
+    p[i + 2] = (p[i + 2] & 0xf8) | (p[i + 2] >> 5);
+  }
+  ctx.putImageData(d, 0, 0);
+}
+
+function drawCaption(g, text, y) {
+  const bg = $("bg").value;
+  const lum = parseInt(bg.slice(1, 3), 16) * 0.3 + parseInt(bg.slice(3, 5), 16) * 0.59 + parseInt(bg.slice(5, 7), 16) * 0.11;
+  g.fillStyle = lum > 140 ? "#000000" : "#ffffff";
+  g.font = "16px sans-serif";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText(text, W / 2, y, W - 16);
+}
+
+/* ---------- image list ---------- */
+
+function renderList() {
+  const box = $("imgs");
+  box.textContent = "";
+  images.forEach((it, i) => {
+    const row = document.createElement("div");
+    row.className = "img-item";
+    const th = document.createElement("img");
+    th.src = it.url; th.alt = "";
+    const nm = document.createElement("span");
+    nm.className = "name";
+    nm.textContent = `${["左", "中央", "右"][images.length === 1 ? 1 : images.length === 2 ? i * 2 : i]}：${it.name}（${it.img.naturalWidth}×${it.img.naturalHeight}）`;
+    const ctl = document.createElement("span");
+    ctl.className = "row";
+    const mk = (label, title, fn, dis) => { const b = document.createElement("button"); b.type = "button"; b.textContent = label; b.title = title; b.disabled = dis; b.onclick = fn; return b; };
+    ctl.append(
+      mk("←", "左へ", () => { [images[i - 1], images[i]] = [images[i], images[i - 1]]; update(); }, i === 0),
+      mk("→", "右へ", () => { [images[i + 1], images[i]] = [images[i], images[i + 1]]; update(); }, i === images.length - 1),
+      mk("×", "外す", () => { URL.revokeObjectURL(it.url); images.splice(i, 1); update(); }, false),
+    );
+    row.append(th, nm, ctl);
+    box.append(row);
+  });
+  $("add").disabled = images.length >= MAX_IMAGES;
+}
+
+function update() {
+  const m = mode();
+  $("full-box").hidden = m !== "full";
+  $("compose-box").hidden = m !== "compose";
+  renderList();
+  compose();
+}
+
+for (const r of document.querySelectorAll('input[name="mode"]')) r.onchange = update;
+$("pick-full").onclick = () => $("file-full").click();
+$("file-full").onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  const url = URL.createObjectURL(f);
+  const img = new Image();
+  img.src = url;
+  try { await img.decode(); }
+  catch { URL.revokeObjectURL(url); setStatus(`${f.name} は画像として読めませんでした`, "err"); return; }
+  if (full) URL.revokeObjectURL(full.url);
+  full = { name: f.name, img, url };
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  $("full-name").textContent = `${f.name}（${iw}×${ih}）`;
+  const warn = $("full-warn");
+  warn.hidden = iw === W && ih === H;
+  warn.textContent = warn.hidden ? "" : `480×320 ではないので、縦横比を保って画面に収めました（すき間は黒）。きっちり合わせたいときは 480×320 で作ってください。`;
+  setStatus("");
+  compose();
+};
+
+$("add").onclick = () => $("file").click();
+$("file").onchange = async (e) => {
+  for (const f of [...e.target.files].slice(0, MAX_IMAGES - images.length)) {
+    const url = URL.createObjectURL(f);
+    const img = new Image();
+    img.src = url;
+    try { await img.decode(); images.push({ name: f.name, img, url }); }
+    catch { URL.revokeObjectURL(url); setStatus(`${f.name} は画像として読めませんでした`, "err"); }
+  }
+  e.target.value = "";
+  update();
+};
+$("height").oninput = () => { $("height-v").textContent = $("height").value; compose(); };
+$("caption").oninput = compose;
+$("bg").oninput = compose;
+$("png").onclick = () => {
+  const a = document.createElement("a");
+  a.download = "splash.png";
+  a.href = screen.toDataURL("image/png");
+  a.click();
+};
+
+/* ---------- splash image (matches SplashHeader in main/fpv/monitor.cpp) ---------- */
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function splashImage() {
+  const p = ctx.getImageData(0, 0, W, H).data;
+  const px = new Uint8Array(W * H * 2);
+  for (let i = 0, j = 0; i < p.length; i += 4, j += 2) {
+    const v = ((p[i] & 0xf8) << 8) | ((p[i + 1] & 0xfc) << 3) | (p[i + 2] >> 3);
+    px[j] = v >> 8; px[j + 1] = v & 0xff;   // big-endian, as the panel takes it
+  }
+  const out = new Uint8Array(32 + px.length);
+  const dv = new DataView(out.buffer);
+  out.set([0x46, 0x53, 0x50, 0x4c], 0);       // "FSPL"
+  dv.setUint16(4, 1, true);                   // version
+  dv.setUint16(6, W, true);
+  dv.setUint16(8, H, true);
+  dv.setUint32(12, px.length, true);
+  dv.setUint32(16, crc32(px), true);
+  out.set(px, 32);
+  return out;
+}
+
+/* ---------- USB ---------- */
+
+let busy = false;
+function setStatus(msg, cls = "") { const s = $("status"); s.textContent = msg; s.className = "status " + cls; }
+function log(msg) { const l = $("log"); l.textContent += msg + "\n"; l.scrollTop = l.scrollHeight; }
+const terminal = { clean() {}, writeLine: (s) => log(s), write: (s) => log(s) };
+
+function findSplashPartition(table) {
+  for (let i = 0; i + 32 <= table.length; i += 32) {
+    if (table[i] !== 0xaa || table[i + 1] !== 0x50) break;
+    const dv = new DataView(table.buffer, table.byteOffset + i, 32);
+    const label = new TextDecoder().decode(table.subarray(i + 12, i + 28)).replace(/\0.*$/s, "");
+    if (label === "splash" && table[i + 2] === 1) return { offset: dv.getUint32(4, true), size: dv.getUint32(8, true) };
+  }
+  return null;
+}
+
+async function withDevice(job) {
+  if (busy) return;
+  if (!("serial" in navigator)) { setStatus("このブラウザは USB 書き込み（Web Serial）に対応していません。パソコンの Chrome か Edge で開いてください。", "err"); return; }
+  busy = true;
+  $("write").disabled = $("reset").disabled = true;
+  $("log").textContent = "";
+  let transport = null;
+  try {
+    const port = await navigator.serial.requestPort({ filters: [{ usbVendorId: 0x303a }] });
+    transport = new Transport(port, false);
+    const loader = new ESPLoader({ transport, baudrate: 460800, terminal });
+    setStatus("接続しています…");
+    const chip = await loader.main();
+    log(`chip: ${chip}`);
+    if (!/ESP32-C5/i.test(chip)) throw new Error(`ESP32-C5 ではありません（${chip}）`);
+    const part = findSplashPartition(await loader.readFlash(0x8000, 0xc00));
+    if (!part) throw new Error("起動画面の領域がありません。先にファーム書き込みページで新しいファームを書き込んでください。");
+    log(`splash partition: 0x${part.offset.toString(16)} (${part.size} bytes)`);
+    await job(loader, part);
+    setStatus("再起動しています…");
+    await loader.after("hard_reset");
+    return true;
+  } catch (e) {
+    if (e && e.name === "NotFoundError") setStatus("ポートが選ばれませんでした。");
+    else { setStatus(String(e && e.message || e), "err"); log(String(e && e.stack || e)); }
+    return false;
+  } finally {
+    try { if (transport) await transport.disconnect(); } catch { /* already closed */ }
+    $("prog").hidden = true;
+    busy = false;
+    $("write").disabled = $("reset").disabled = false;
+  }
+}
+
+async function writeData(loader, address, data) {
+  const prog = $("prog");
+  prog.hidden = false; prog.value = 0;
+  await loader.writeFlash({
+    fileArray: [{ data, address }],
+    flashMode: "keep", flashFreq: "keep", flashSize: "keep",
+    eraseAll: false, compress: true,
+    reportProgress: (_i, written, total) => { prog.value = total ? written / total : 0; },
+  });
+}
+
+$("write").onclick = async () => {
+  if (mode() === "full" && !full) { setStatus("先に 480×320 の画像を選んでください。", "err"); return; }
+  if (mode() === "compose" && !images.length && !$("caption").value.trim()) { setStatus("画像か文字を入れてください。", "err"); return; }
+  compose();
+  const img = splashImage();
+  const ok = await withDevice(async (loader, part) => {
+    if (img.length > part.size) throw new Error("画像が領域に入りません");
+    setStatus("書き込んでいます…");
+    await writeData(loader, part.offset, img);
+  });
+  if (ok) setStatus("書き込みました。新しい起動画面が出ないときは RESET を 1 回押してください。", "ok");
+};
+
+$("reset").onclick = async () => {
+  if (!confirm("書き込んだ起動画面を消して、ファームに入っている元の画面に戻しますか？")) return;
+  const ok = await withDevice(async (loader, part) => {
+    setStatus("消しています…");
+    await writeData(loader, part.offset, new Uint8Array(4096).fill(0xff));   // the header is gone -> built-in logos
+  });
+  if (ok) setStatus("元の起動画面に戻しました。", "ok");
+};
+
+update();
+</script>
+</body>
+</html>

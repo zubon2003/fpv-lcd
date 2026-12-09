@@ -24,6 +24,7 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "esp_rom_crc.h"
+#include "esp_partition.h"
 #include "driver/gpio.h"
 #include "esp_attr.h"
 #include "esp_sleep.h"
@@ -1087,20 +1088,65 @@ static bool apply_pc_commands() {
     return any;
 }
 
-/* The splash logo (4-bit intensity of its colour, see logo/make_logo.py), a row at a time. */
-template <typename D> static void draw_logo(D &d, int x0, int y0) {
-    lgfx::rgb565_t pal[16], row[LOGO_W];
-    for (int i = 0; i < 16; i++)
-        pal[i] = lgfx::rgb565_t((uint8_t)((LOGO_RGB >> 16 & 0xff) * i / 15),
-                                (uint8_t)((LOGO_RGB >> 8 & 0xff) * i / 15), (uint8_t)((LOGO_RGB & 0xff) * i / 15));
-    const uint8_t *p = LOGO;
-    for (int y = 0; y < LOGO_H; y++) {
-        for (int x = 0; x < LOGO_W; x += 2, p++) {
-            row[x] = pal[*p >> 4];
-            row[x + 1] = pal[*p & 15];
+/* The splash logos (8-bit indexed, a palette each, see logo/make_logo.py), a row at a time. */
+template <typename D> static void draw_logos(D &d, int y0) {
+    lgfx::rgb565_t pal[256], row[SCR_W];   /* 1.5 KB of the 8 KB ui stack; .bss has no room */
+    for (const SplashLogo &l : LOGOS) {
+        for (int i = 0; i < 256; i++)
+            pal[i] = lgfx::rgb565_t((uint8_t)(l.pal[i] >> 16), (uint8_t)(l.pal[i] >> 8), (uint8_t)l.pal[i]);
+        const uint8_t *p = l.px;
+        for (int y = 0; y < l.h; y++) {
+            for (int x = 0; x < l.w; x++) row[x] = pal[*p++];
+            d.pushImage(l.x, y0 + y, l.w, 1, row);
         }
-        d.pushImage(x0, y0 + y, LOGO_W, 1, row);
     }
+}
+
+/* A splash written from the web page (web/splash.html) into the "splash" partition:
+   a 32-byte header (little-endian), then SCR_W x SCR_H RGB565, big-endian, row by row.
+   Nothing there, or a bad header / CRC -> the built-in logos. */
+struct SplashHeader {
+    char magic[4];          /* "FSPL" */
+    uint16_t version;       /* 1 */
+    uint16_t w, h;
+    uint16_t reserved0;
+    uint32_t len;           /* w * h * 2 */
+    uint32_t crc;           /* CRC-32 (zlib) of the pixels */
+    uint8_t reserved[12];
+};
+static_assert(sizeof(SplashHeader) == 32, "splash header is 32 bytes");
+
+static uint32_t crc32_update(uint32_t c, const uint8_t *p, size_t n) {
+    c = ~c;
+    while (n--) {
+        c ^= *p++;
+        for (int k = 0; k < 8; k++) c = (c >> 1) ^ (0xEDB88320u & (0u - (c & 1u)));
+    }
+    return ~c;
+}
+
+template <typename D> static bool draw_custom_splash(D &d) {
+    const esp_partition_t *part =
+        esp_partition_find_first(ESP_PARTITION_TYPE_DATA, (esp_partition_subtype_t)0x40, "splash");
+    if (!part) return false;
+    SplashHeader h;
+    if (esp_partition_read(part, 0, &h, sizeof(h)) != ESP_OK) return false;
+    const uint32_t len = (uint32_t)SCR_W * SCR_H * 2;
+    if (memcmp(h.magic, "FSPL", 4) != 0 || h.version != 1 || h.w != SCR_W || h.h != SCR_H ||
+        h.len != len || sizeof(h) + len > part->size)
+        return false;
+    uint16_t row[SCR_W];   /* 960 B of the ui stack */
+    uint32_t crc = 0;
+    for (int y = 0; y < SCR_H; y++) {
+        if (esp_partition_read(part, sizeof(h) + (size_t)y * sizeof(row), row, sizeof(row)) != ESP_OK) return false;
+        crc = crc32_update(crc, (const uint8_t *)row, sizeof(row));
+    }
+    if (crc != h.crc) return false;
+    for (int y = 0; y < SCR_H; y++) {
+        if (esp_partition_read(part, sizeof(h) + (size_t)y * sizeof(row), row, sizeof(row)) != ESP_OK) break;
+        d.pushImage(0, y, SCR_W, 1, (const lgfx::swap565_t *)row);
+    }
+    return true;
 }
 
 static void ui_task(void *) {
@@ -1109,13 +1155,15 @@ static void ui_task(void *) {
     s_lcd.setRotation(lcd_rotation());
     s_lcd.fillScreen(TFT_BLACK);
 
-    /* Splash */
-    const int logo_y = (SCR_H - LOGO_H - 24) / 2, text_y = logo_y + LOGO_H + 24;
-    draw_logo(s_lcd, (SCR_W - LOGO_W) / 2, logo_y);
-    s_lcd.setFont(&fonts::Font2);
-    s_lcd.setTextColor(TFT_WHITE, TFT_BLACK);
-    s_lcd.setTextDatum(textdatum_t::middle_center);
-    s_lcd.drawString("FPV band monitor  ESP32-C5", SCR_W / 2, text_y);
+    /* Splash: the one written from the web page, else the built-in logos */
+    if (!draw_custom_splash(s_lcd)) {
+        const int logo_y = (SCR_H - LOGO_H - 24) / 2, text_y = logo_y + LOGO_H + 24;
+        draw_logos(s_lcd, logo_y);
+        s_lcd.setFont(&fonts::Font2);
+        s_lcd.setTextColor(TFT_WHITE, TFT_BLACK);
+        s_lcd.setTextDatum(textdatum_t::middle_center);
+        s_lcd.drawString("FPV band monitor  ESP32-C5", SCR_W / 2, text_y);
+    }
     forget_touch_cal();
     vTaskDelay(pdMS_TO_TICKS(1500));
 
