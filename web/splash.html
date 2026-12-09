@@ -78,7 +78,7 @@ footer { color: var(--muted); font-size: 0.85rem; }
     <p class="lead">FPV バンドモニタ（液晶版）の電源を入れたときの画面を、好きな画像に書き換えます。ファームはそのままで、起動画面だけを USB で書き込みます。</p>
   </header>
 
-  <p class="warn"><strong>はじめに：</strong>起動画面の領域があるファームが必要です。古いファームのままなら、先に <a href="./">ファーム書き込みページ</a> で書き込んでください（1 回だけ）。ファームを更新しても、ここで書いた起動画面は消えません（「消去してから書き込む」を選んだときだけ消えます）。</p>
+  <p class="warn"><strong>はじめに：</strong>起動画面の領域があるファームが必要です。古いファームのままなら、先に <a href="./">ファーム書き込みページ</a> で書き込んでください（1 回だけ）。書いた起動画面は XIAO に保存され、電源を切っても、ファームを更新しても消えません（「消去してから書き込む」を選んだときだけ消えます）。最後に書いた画面はこのブラウザにも保存され、次にこのページを開くと最初から選ばれているので、消えたときや別の XIAO にもすぐ書けます。</p>
 
   <section aria-labelledby="h-img">
     <h2 id="h-img">1. 画像を選ぶ</h2>
@@ -253,25 +253,46 @@ function update() {
 
 for (const r of document.querySelectorAll('input[name="mode"]')) r.onchange = update;
 $("pick-full").onclick = () => $("file-full").click();
+// url: an object URL (revoked when replaced) or a data: URL (the saved one)
+async function setFull(name, url) {
+  const img = new Image();
+  img.src = url;
+  try { await img.decode(); }
+  catch { if (url.startsWith("blob:")) URL.revokeObjectURL(url); setStatus(`${name} は画像として読めませんでした`, "err"); return false; }
+  if (full && full.url.startsWith("blob:")) URL.revokeObjectURL(full.url);
+  full = { name, img, url };
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  $("full-name").textContent = `${name}（${iw}×${ih}）`;
+  const warn = $("full-warn");
+  warn.hidden = iw === W && ih === H;
+  warn.textContent = warn.hidden ? "" : `480×320 ではないので、縦横比を保って画面に収めました（すき間は黒）。きっちり合わせたいときは 480×320 で作ってください。`;
+  compose();
+  return true;
+}
 $("file-full").onchange = async (e) => {
   const f = e.target.files[0];
   e.target.value = "";
   if (!f) return;
-  const url = URL.createObjectURL(f);
-  const img = new Image();
-  img.src = url;
-  try { await img.decode(); }
-  catch { URL.revokeObjectURL(url); setStatus(`${f.name} は画像として読めませんでした`, "err"); return; }
-  if (full) URL.revokeObjectURL(full.url);
-  full = { name: f.name, img, url };
-  const iw = img.naturalWidth, ih = img.naturalHeight;
-  $("full-name").textContent = `${f.name}（${iw}×${ih}）`;
-  const warn = $("full-warn");
-  warn.hidden = iw === W && ih === H;
-  warn.textContent = warn.hidden ? "" : `480×320 ではないので、縦横比を保って画面に収めました（すき間は黒）。きっちり合わせたいときは 480×320 で作ってください。`;
-  setStatus("");
-  compose();
+  if (await setFull(f.name, URL.createObjectURL(f))) setStatus("");
 };
+
+/* The last screen written is kept in this browser (as a PNG) and comes back
+   when the page is opened again, ready to write to another or an erased XIAO. */
+const SAVED_KEY = "fpv-lcd-splash-last";
+function saveLast() {
+  try { localStorage.setItem(SAVED_KEY, JSON.stringify({ png: screen.toDataURL("image/png"), at: new Date().toISOString() })); return true; }
+  catch { return false; }
+}
+async function restoreLast() {
+  let saved = null;
+  try { saved = JSON.parse(localStorage.getItem(SAVED_KEY) || "null"); } catch { /* blocked or broken */ }
+  if (!saved || typeof saved.png !== "string" || !saved.png.startsWith("data:image/png")) return;
+  const at = new Date(saved.at);
+  const when = isNaN(at) ? "" : `${at.getMonth() + 1}/${at.getDate()} ${at.getHours()}:${String(at.getMinutes()).padStart(2, "0")} `;
+  document.querySelector('input[name="mode"][value="full"]').checked = true;
+  update();
+  await setFull(`前回書き込んだ画面（${when}保存）`, saved.png);
+}
 
 $("add").onclick = () => $("file").click();
 $("file").onchange = async (e) => {
@@ -399,7 +420,7 @@ $("write").onclick = async () => {
     setStatus("書き込んでいます…");
     await writeData(loader, part.offset, img);
   });
-  if (ok) setStatus("書き込みました。新しい起動画面が出ないときは RESET を 1 回押してください。", "ok");
+  if (ok) setStatus("書き込みました。新しい起動画面が出ないときは RESET を 1 回押してください。" + (saveLast() ? "この画面はこのブラウザにも保存したので、次にこのページを開くと最初から選ばれています。" : ""), "ok");
 };
 
 $("reset").onclick = async () => {
@@ -412,6 +433,7 @@ $("reset").onclick = async () => {
 };
 
 update();
+restoreLast();
 </script>
 </body>
 </html>
