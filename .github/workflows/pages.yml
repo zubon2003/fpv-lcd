@@ -2,6 +2,9 @@ name: Web flasher (GitHub Pages)
 
 # Publishes web/ (the ESP Web Tools page and the merged XIAO ESP32-C5 images).
 # The images are built locally and committed; see CLAUDE.md.
+# The experimental page (experimental/) is web/experimental of the lcd-video
+# branch, never committed to main: that branch's experimental-page.yml starts
+# this workflow on main, as only main may deploy to github-pages.
 on:
   push:
     branches: [main]
@@ -25,6 +28,21 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      - name: Check out the experimental page (lcd-video)
+        id: exp
+        continue-on-error: true            # no such branch: the site goes out without it
+        uses: actions/checkout@v4
+        with:
+          ref: lcd-video
+          path: _exp
+          sparse-checkout: web/experimental
+      - name: Add the experimental page
+        if: steps.exp.outcome == 'success'
+        run: |
+          if [ -f _exp/web/experimental/index.html ]; then
+            rm -rf web/experimental
+            cp -r _exp/web/experimental web/experimental
+          fi
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

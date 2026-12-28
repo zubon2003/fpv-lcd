@@ -25,6 +25,7 @@
 ## ウェブ書き込み（GitHub Pages）
 
 - https://zubon2003.github.io/fpv-lcd/ … `web/`（ESP Web Tools 10.4.0、ESP32-C5 対応）。`.github/workflows/pages.yml` が `web/**` の push で公開する。
+- 実験版ページ https://zubon2003.github.io/fpv-lcd/experimental/ … **ブランチ `lcd-video` の `web/experimental/`**（main には置かない、ユーザー指定）。github-pages 環境は main からしか公開できないため、`lcd-video` の `experimental-page.yml` が push で main の `pages.yml` を起動し（workflow_dispatch）、`pages.yml` が lcd-video の `web/experimental` を取り込んで公開する。実験版のファームは `build-fpvcap` で merge-bin して `web/experimental/firmware/fpv-lcd-xiao-c5-captouch35-exp.bin`、`index.html` と `manifest.json` の version（ソースのコミット）と SHA-256 を書き換えてコミットする。
 - upstream の CI（`firmware.yml`、`rebuild-site.yml`）はこのリポジトリでは GitHub 上で無効にしてある（ファイルは upstream と合わせるため残す）。
 - ファームは CI でビルドしていない。ページに置くのは 3.5" 静電容量式（`build-fpvcap`）。`build-fpvcap` で
   `python -m esptool --chip esp32c5 merge-bin -o <repo>/web/firmware/fpv-lcd-xiao-c5-captouch35.bin @flash_args`、
