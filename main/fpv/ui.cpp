@@ -1005,16 +1005,16 @@ VideoHit video_hit(int x, int y) {
     return (VideoHit)(VH_CLOSE + (i < 0 ? 0 : i > VB_N - 1 ? VB_N - 1 : i));
 }
 
-static bool on_spectrum(const UiView &v, int x, int y, float *mhz) {
-    if (y < SPEC_Y || y >= AXIS_Y + AXIS_H || v.plan.nbins <= 0) return false;
+static bool on_plots(const UiView &v, int x, int y, float *mhz) {
+    if (y < SPEC_Y || y >= RO_Y || v.plan.nbins <= 0) return false;
     *mhz = (float)v.plan.start_mhz + ((float)x + 0.5f) / SCR_W * (float)v.plan.nbins / DSP_BINS_PER_MHZ;
     return true;
 }
 
-int spectrum_channel(const UiView &v, int x, int y) {
+int plot_channel(const UiView &v, int x, int y) {
     float f, best = FPV_VIDEO_SNAP_MHZ;
     int near = -1;
-    if (!on_spectrum(v, x, y, &f)) return -1;
+    if (!on_plots(v, x, y, &f)) return -1;
     for (int i = 0; i < v.nch; i++) {
         float d = fabsf(f - (float)v.ch[i].nominal_mhz);
         if (d <= best) { best = d; near = i; }
@@ -1022,10 +1022,10 @@ int spectrum_channel(const UiView &v, int x, int y) {
     return near;
 }
 
-int spectrum_mhz(const UiView &v, int x, int y) {
+int plot_mhz(const UiView &v, int x, int y) {
     float f;
-    if (!on_spectrum(v, x, y, &f)) return 0;
-    const int i = spectrum_channel(v, x, y);
+    if (!on_plots(v, x, y, &f)) return 0;
+    const int i = plot_channel(v, x, y);
     if (i < 0) return (int)(f + 0.5f);
     /* a channel: where its signal was measured, else the nominal centre */
     const UiChannel &c = v.ch[i];

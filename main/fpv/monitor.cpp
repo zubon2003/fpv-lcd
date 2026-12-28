@@ -1692,16 +1692,17 @@ static void ui_task(void *) {
             draw_all_now(now);
         } else if (!t && touching) {
             touching = false;
-            /* a short tap on the spectrum: a group zooms into that channel (1CH),
-             * like its card; 1CH (and PC) shows the picture of what is there */
-            if (touch_hit == HIT_PLOT && !long_done && is_group(s_view.mode)) {
-                int i = spectrum_channel(s_view, video_x, video_y);
+            /* a short tap on a group's spectrum zooms into that channel (1CH),
+             * like its card; on the waterfall, or anywhere on the plots in 1CH
+             * (and PC), it shows the picture of what is there */
+            if (touch_hit == HIT_PLOT && !long_done && is_group(s_view.mode) && video_y < WF_Y) {
+                int i = plot_channel(s_view, video_x, video_y);
                 if (i >= 0) {
                     choose((Mode)s_set.mode, i);
                     draw_all_now(now);
                 }
             } else if (touch_hit == HIT_PLOT && !long_done) {
-                int mhz = spectrum_mhz(s_view, video_x, video_y);
+                int mhz = plot_mhz(s_view, video_x, video_y);
                 if (mhz >= FPV_VIDEO_MIN_MHZ && mhz <= FPV_VIDEO_MAX_MHZ) open_video(mhz, now);
             }
             touch_hit = HIT_NONE;
