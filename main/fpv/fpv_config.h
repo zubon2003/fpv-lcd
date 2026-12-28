@@ -96,6 +96,16 @@
 #define FPV_VIDEO_LEVEL_LO 50   /* mean |I|, |Q| kept between these by the gain */
 #define FPV_VIDEO_LEVEL_HI 260
 
+/* Its auto scan (scan.h): bands A, B, E, F, R. */
+#define FPV_SCAN_LO_MHZ 5635
+#define FPV_SCAN_HI_MHZ 5955
+#define FPV_SCAN_LOST_MS 1500   /* no picture for this long starts it */
+#define FPV_SCAN_SNR_DB 10      /* peak above the floor worth a listen */
+#define FPV_SCAN_APART_MHZ 12   /* closer than this: the same signal */
+#define FPV_SCAN_SETTLE_MHZ 5   /* most the centre is corrected once there is a picture */
+#define FPV_SCAN_LISTEN_MS 450  /* per signal ... */
+#define FPV_SCAN_LINES_MS 1500  /* ... and once line syncs were seen */
+
 /* Display. */
 #define FPV_BW_MARK_INNER_MHZ 9.0f
 #define FPV_BW_MARK_OUTER_MHZ 17.0f

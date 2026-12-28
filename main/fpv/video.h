@@ -39,6 +39,8 @@ typedef struct {
     int32_t depth;                      /* blank - tip, eased; 0 = none yet */
     int level;                          /* mean of |I| and |Q| of the last capture */
     int clip_permille;
+    int64_t mean_sum;                   /* of the demodulated captures since locked: the carrier's */
+    int mean_n;                         /* offset, as transmitters couple the video by AC */
     unsigned pictures;                  /* complete passes */
 
     /* internal */
@@ -57,6 +59,11 @@ typedef struct {
 void vid_init(vid_t *v, uint16_t *lut, int16_t *bb, uint8_t *pic, volatile uint8_t *dirty);
 /* New frequency: forget the sync, black picture. */
 void vid_reset(vid_t *v);
+/* The same, the picture left alone. */
+void vid_search(vid_t *v);
+/* How far the signal's centre is from the tuned frequency, whole MHz; only
+ * after a complete picture (0 before). */
+int vid_offset_mhz(const vid_t *v);
 /* When to trigger the next capture (>= now + lead). */
 int64_t vid_next(vid_t *v, int64_t now, int lead);
 /* One capture (IQ10 words, 40 MS/s) triggered at t. */

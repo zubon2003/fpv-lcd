@@ -44,15 +44,27 @@ static void lose(vid_t *v) {
     v->aim_v = false;
 }
 
-void vid_reset(vid_t *v) {
+void vid_search(vid_t *v) {
     lose(v);
     v->inverted = false;
     v->inv_miss = 0;
     v->depth = 0;
     v->pictures = 0;
+    v->mean_sum = 0;
+    v->mean_n = 0;
+    start_pass(v);
+}
+
+int vid_offset_mhz(const vid_t *v) {
+    if (!v->pictures || !v->mean_n) return 0;
+    int m = (int)(v->mean_sum / v->mean_n) * (v->inverted ? -1 : 1);
+    return (m + (m >= 0 ? VID_LSB_PER_MHZ / 2 : -VID_LSB_PER_MHZ / 2)) / VID_LSB_PER_MHZ;
+}
+
+void vid_reset(vid_t *v) {
+    vid_search(v);
     memset(v->pic, 0, VID_W * VID_H);
     for (int y = 0; y < VID_H; y++) v->dirty[y] = 1;
-    start_pass(v);
 }
 
 /* ------------------------------------------------------------ demodulator */
@@ -366,6 +378,8 @@ void vid_feed(vid_t *v, int64_t t, const uint32_t *iq, unsigned n) {
 
     const int t_q8 = line_q8(v);
     if (fit >= 3 && v->depth) {
+        const int whole = 6 * t_q8 >> 8;                /* whole lines, so each part of one counts the same */
+        if (v->mean_n < 1000 && whole <= nbb) { v->mean_sum += mean(x, 0, whole); v->mean_n++; }
         int first = phase * 256 % t_q8;
         if (first < 0) first += t_q8;
         for (int32_t q = first; (q >> 8) + 635 < nbb; q += t_q8) {

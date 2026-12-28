@@ -88,6 +88,12 @@ fpv_cmd_kind_t fpv_parse(const char *line, const char *const *single, int nsingl
             return bad(c, "WIFI <1..14|36..177> [50..10000 ms]");
         return c->kind = FC_WIFI;
     }
+    if (!strcmp(w, "AUTOSCAN")) {
+        if (!strcmp(a, "ON")) c->ival = 1;
+        else if (!strcmp(a, "OFF")) c->ival = 0;
+        else return bad(c, "AUTOSCAN ON|OFF");
+        return c->kind = FC_AUTOSCAN;
+    }
     if (!strcmp(w, "STREAM")) {
         if (!strcmp(a, "ON")) c->ival = 1;
         else if (!strcmp(a, "OFF")) c->ival = 0;

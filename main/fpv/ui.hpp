@@ -153,10 +153,12 @@ struct VideoView {
     char name[8];              /* channel, or "" */
     int sync;                  /* vid_state_t */
     bool pal, inverted, hold;
+    bool autoscan;             /* AUTO is on */
+    int scan;                  /* auto scan at work: SCAN_SWEEPING or the MHz being checked; 0 no */
     float pictures_per_s;
     int clip_permille;
 };
-enum VideoHit : uint8_t { VH_NONE = 0, VH_CLOSE, VH_UP, VH_DOWN, VH_CHANNEL, VH_HOLD };
+enum VideoHit : uint8_t { VH_NONE = 0, VH_CLOSE, VH_UP, VH_DOWN, VH_CHANNEL, VH_AUTO, VH_HOLD };
 VideoHit video_hit(int x, int y);
 /* the frequency under a tap on the spectrum, 0 when it is not on it */
 int spectrum_mhz(const UiView &v, int x, int y);

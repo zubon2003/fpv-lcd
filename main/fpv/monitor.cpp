@@ -43,6 +43,7 @@ extern "C" {
 #include "sdr_hw.h"
 #include "ui.hpp"
 #include "video.h"
+#include "scan.h"
 #include "logo.h"
 
 namespace fpv {
@@ -140,6 +141,7 @@ struct Settings {
     uint8_t snr = FPV_DEFAULT_SNR_DB;   /* detection threshold */
     uint8_t rot180 = 0;                 /* screen and touch upside down (added later: older blobs lack it) */
     uint8_t fixed_scale = 0;            /* spectrum axis and waterfall colours fixed (FPV_FIXED_*_DB) */
+    uint8_t autoscan = 0;               /* video page: AUTO */
 };
 constexpr size_t SETTINGS_V3_SIZE = offsetof(Settings, rot180);
 constexpr uint8_t SINGLE_ON = 0x80;
@@ -276,6 +278,8 @@ static volatile int s_open_wifi = -1;       /* FPV WIFICHECK: group to open */  
  * receiver clears it when the PC takes the radio. */
 static volatile int s_video_mhz;
 static volatile int s_open_video = -1;      /* FPV VIDEO: MHz to open, 0 = close */
+static volatile int s_video_scan;           /* auto scan: SCAN_SWEEPING, the MHz being checked, 0 no */
+static volatile bool s_video_hold;          /* the picture is frozen: no scan either */
 static vid_t *s_vid;                        /* allocated the first time */
 static volatile bool s_shutdown;            /* receiver -> UI: battery low */
 
@@ -329,6 +333,7 @@ static bool battery_low(int mv, int limit) {
 
 static float *s_work;
 static float *s_psd;
+static uint32_t *s_scratch;     /* medians: the UI's, or the auto scan's while the video page is up */
 
 /* ------------------------------------------------------------- USB link */
 
@@ -626,10 +631,10 @@ static void fpv_command(const char *line, const sweep_plan_t &plan, int gain) {
     case FC_VIDEOSTATE:
         if (!s_vid || !s_video_mhz) { link_reply("VIDEO mhz=0\n"); return; }
         snprintf(r, sizeof(r),
-                 "VIDEO mhz=%d sync=%d std=%s inv=%d pictures=%u depth_khz=%d field_us=%d level=%d clip=%d gain=%d\n",
+                 "VIDEO mhz=%d sync=%d std=%s inv=%d pictures=%u depth_khz=%d field_us=%d level=%d clip=%d gain=%d auto=%d scan=%d\n",
                  (int)s_video_mhz, (int)s_vid->state, s_vid->pal ? "PAL" : "NTSC", s_vid->inverted ? 1 : 0,
                  s_vid->pictures, (int)(s_vid->depth * 1000 / VID_LSB_PER_MHZ), (int)(s_vid->field_q8 / 2560),
-                 s_vid->level, s_vid->clip_permille, gain);
+                 s_vid->level, s_vid->clip_permille, gain, s_set.autoscan ? 1 : 0, (int)s_video_scan);
         link_reply(r);
         return;
     case FC_WIFICHECK:
@@ -704,47 +709,134 @@ static void check_battery() {
     }
 }
 
-/* The video page has the radio: one frequency, captures timed by video.c,
- * until s_video_mhz goes to 0. */
-static void run_video(const sweep_plan_t &plan) {
-    int mhz = 0, gmax = 0;
-    int gain = s_set.gain < 0 ? FPV_DEFAULT_GAIN : s_set.gain;
-    unsigned n = 0;
+/* The video page has the radio, until s_video_mhz goes to 0. */
+struct VideoRx {
+    const sweep_plan_t *plan;
+    int mhz, gain, gmax;                     /* mhz 0: not tuned for video */
+    int asked;                               /* s_video_mhz when the scan began */
+    unsigned n;
+};
+
+static void video_tune(VideoRx &r, int mhz) {
     sdr_hw_bandwidth(FPV_VIDEO_BW_MHZ);
-    while (int want = s_video_mhz) {
-        if (link_service(plan, gain)) {      /* the PC took the radio */
-            s_video_mhz = 0;
-            break;
-        }
-        check_battery();
-        if (want != mhz) {
-            mhz = want;
-            if (!sdr_hw_tune((unsigned)mhz)) { s_video_mhz = 0; break; }
-            gmax = sdr_hw_gain_max();
-            if (gmax <= 0 || gmax > FPV_GAIN_MAX) gmax = FPV_GAIN_MAX;
-            if (gain > gmax) gain = gmax;
-            sdr_hw_gain(gain);
-            vid_reset(s_vid);
-        }
-        if ((++n & 15) == 0) vTaskDelay(1);  /* let the idle task run */
-        int64_t at = (vid_next(s_vid, esp_timer_get_time() * 10, 5000) + 9) / 10;
-        while (at - esp_timer_get_time() > 2500) vTaskDelay(1);
-        const uint32_t *iq;
-        int64_t start;
-        if (!sdr_hw_capture_at(at, VID_IQ_SAMPLES, &iq, &start)) {
-            s_rx_errors++;
-            vTaskDelay(1);
-            continue;
-        }
-        vid_feed(s_vid, start * 10, iq, VID_IQ_SAMPLES);
-        if ((n & 7) == 0) {                  /* the level only has to be somewhere sensible */
-            int g = gain;
-            if (s_vid->level > FPV_VIDEO_LEVEL_HI || s_vid->clip_permille > 100) g -= 2;
-            else if (s_vid->level < FPV_VIDEO_LEVEL_LO) g += 2;
-            g = g < 0 ? 0 : g > gmax ? gmax : g;
-            if (g != gain) { gain = g; sdr_hw_gain(g); }
-        }
+    r.mhz = sdr_hw_tune((unsigned)mhz) ? mhz : 0;
+    r.gmax = sdr_hw_gain_max();
+    if (r.gmax <= 0 || r.gmax > FPV_GAIN_MAX) r.gmax = FPV_GAIN_MAX;
+    r.gain = s_set.gain < 0 ? FPV_DEFAULT_GAIN : s_set.gain;
+    if (r.gain > r.gmax) r.gain = r.gmax;
+    sdr_hw_gain(r.gain);
+}
+
+/* One capture, at the moment video.c asks for. */
+static void video_step(VideoRx &r) {
+    if ((++r.n & 15) == 0) vTaskDelay(1);    /* let the idle task run */
+    int64_t at = (vid_next(s_vid, esp_timer_get_time() * 10, 5000) + 9) / 10;
+    while (at - esp_timer_get_time() > 2500) vTaskDelay(1);
+    const uint32_t *iq;
+    int64_t start;
+    if (!sdr_hw_capture_at(at, VID_IQ_SAMPLES, &iq, &start)) {
+        s_rx_errors++;
+        vTaskDelay(1);
+        return;
     }
+    vid_feed(s_vid, start * 10, iq, VID_IQ_SAMPLES);
+    /* the level only has to be somewhere sensible; get there fast at first */
+    if (r.n & (s_vid->state == VID_LOCKED ? 7 : 3)) return;
+    int g = r.gain;
+    if (s_vid->level > FPV_VIDEO_LEVEL_HI || s_vid->clip_permille > 100) g -= 2;
+    else if (s_vid->level < FPV_VIDEO_LEVEL_LO) g += s_vid->level < FPV_VIDEO_LEVEL_LO / 4 ? 6 : 2;
+    g = g < 0 ? 0 : g > r.gmax ? r.gmax : g;
+    if (g != r.gain) { r.gain = g; sdr_hw_gain(g); }
+}
+
+/* Between captures; false: the PC took the radio. */
+static bool video_service(VideoRx &r) {
+    if (link_service(*r.plan, r.gain)) return false;
+    check_battery();
+    return true;
+}
+
+/* The scan goes on while nobody wants something else. */
+static bool scan_wanted(VideoRx &r) {
+    if (!video_service(r)) { s_video_mhz = 0; return false; }
+    return s_video_mhz == r.asked && s_set.autoscan && !s_video_hold;
+}
+
+static const scan_ops_t SCAN_OPS = {
+    [](void *c, int mhz, const uint32_t **iq) {
+        if (!scan_wanted(*(VideoRx *)c)) return false;
+        vTaskDelay(1);
+        if (!sdr_hw_tune((unsigned)mhz) || !sdr_hw_capture(FPV_SAMPLES, iq)) {
+            s_rx_errors++;
+            *iq = nullptr;
+        }
+        return true;
+    },
+    [](void *c, int mhz) { video_tune(*(VideoRx *)c, mhz); },
+    [](void *c) {
+        if (!scan_wanted(*(VideoRx *)c)) return false;
+        video_step(*(VideoRx *)c);
+        return true;
+    },
+    [](void *) { return esp_timer_get_time(); },
+    [](void *, int mhz) { s_video_scan = mhz; },
+};
+
+/* AUTO: true when it found a picture and left the receiver on it. */
+static bool video_scan(VideoRx &r) {
+    r.asked = s_video_mhz;
+    r.mhz = 0;                               /* tune again afterwards */
+    vid_reset(s_vid);                        /* black: what was there is gone */
+    sdr_hw_bandwidth(0);
+    r.gain = s_set.gain < 0 ? FPV_DEFAULT_GAIN : s_set.gain;
+    if (r.gmax > 0 && r.gain > r.gmax) r.gain = r.gmax;
+    sdr_hw_gain(r.gain);
+    int found = scan_run(&SCAN_OPS, &r, s_vid, s_work, s_psd, s_scratch);
+    s_video_scan = 0;
+    if (found <= 0) return false;
+    /* unless the page was closed or moved in the meantime */
+    int asked = r.asked;
+    if (!__atomic_compare_exchange_n(&s_video_mhz, &asked, found, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+        r.mhz = 0;
+        return false;
+    }
+    return true;
+}
+
+static void run_video(const sweep_plan_t &plan) {
+    VideoRx r{};
+    r.plan = &plan;
+    bool settle = false;                     /* found by the scan: centre on it once */
+    int64_t t_ok = esp_timer_get_time();     /* last time there was a picture (or a new frequency) */
+    while (int want = s_video_mhz) {
+        if (!video_service(r)) break;
+        if (want != r.mhz) {
+            video_tune(r, want);
+            if (!r.mhz) break;
+            vid_reset(s_vid);
+            settle = false;
+            t_ok = esp_timer_get_time();
+        }
+        video_step(r);
+        if (settle && s_vid->state == VID_LOCKED && s_vid->pictures) {
+            /* One snapshot per hop put it within a few MHz; a whole picture
+             * gives the centre, and so the channel. The sync's timing goes on. */
+            settle = false;
+            int d = vid_offset_mhz(s_vid), asked = r.mhz, to = r.mhz + d;
+            if (d && d >= -FPV_SCAN_SETTLE_MHZ && d <= FPV_SCAN_SETTLE_MHZ && sdr_hw_tune((unsigned)to)) {
+                r.mhz = to;                  /* if the UI moved meanwhile, the next round tunes there */
+                __atomic_compare_exchange_n(&s_video_mhz, &asked, to, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+            }
+        }
+        int64_t now = esp_timer_get_time();
+        if (s_vid->state == VID_LOCKED || !s_set.autoscan || s_video_hold) t_ok = now;
+        if (now - t_ok < FPV_SCAN_LOST_MS * 1000LL) continue;
+        /* lost: scan, over and over, until there is a picture again */
+        while (!video_scan(r) && s_video_mhz == r.asked && s_set.autoscan && !s_video_hold) {}
+        settle = r.mhz != 0;
+        t_ok = esp_timer_get_time();
+    }
+    s_video_mhz = 0;
 }
 
 static void receiver_loop() {
@@ -833,7 +925,6 @@ static UiView *s_viewp;
 static float *s_avg, *s_hold;
 static float *s_ring;          /* FPV_AVG_SWEEPS stored sweeps, SWEEP_MAX_BINS apart */
 static an_ring_t s_avg_ring;   /* their exact running mean */
-static uint32_t *s_scratch;
 static float s_row_lin[COLS];
 
 struct UiState {
@@ -1039,8 +1130,12 @@ static bool video_alloc();                   /* below, with the other buffers */
 
 static VideoView video_view(int mhz, bool hold, float rate) {
     VideoView w{};
+    w.autoscan = s_set.autoscan;
+    w.scan = s_video_scan;
+    if (w.scan > 0) mhz = w.scan;            /* the one being checked */
     Lineup l = group_lineup(s_set.mode);
-    int best = 4;                            /* named when within 3 MHz */
+    fpv_channel_label(mhz, w.name, sizeof(w.name));
+    int best = 4;                            /* the group's own within 3 MHz, else the nearest of all */
     for (int i = 0; i < l.n; i++) {
         int d = l.ch[i].freq_mhz > mhz ? l.ch[i].freq_mhz - mhz : mhz - l.ch[i].freq_mhz;
         if (d < best) { best = d; memcpy(w.name, l.ch[i].name, sizeof(w.name)); }
@@ -1156,7 +1251,7 @@ static bool apply_pc_commands() {
     fpv_cmd_t c;
     bool any = false;
     while (xQueueReceive(s_pc_q, &c, 0) == pdTRUE) {
-        any = true;
+        if (c.kind != FC_AUTOSCAN) any = true;       /* that one redraws nothing but its button */
         switch (c.kind) {
         case FC_MODE:                    /* a group, or 1CH within the current one */
             s_pc.active = false;
@@ -1171,6 +1266,9 @@ static bool apply_pc_commands() {
         case FC_GAIN:
             s_set.gain = (int8_t)c.ival;
             set_gain_now(s_set.gain);
+            break;
+        case FC_AUTOSCAN:
+            s_set.autoscan = (uint8_t)c.ival;
             break;
         case FC_SNR:
             s_set.snr = (uint8_t)c.ival;
@@ -1324,7 +1422,7 @@ static void ui_task(void *) {
             return;
         }
         page = PG_VIDEO;
-        video_hold = false;
+        s_video_hold = video_hold = false;
         video_rate = 0;
         video_seen = 0;
         video_row = 0;
@@ -1475,7 +1573,16 @@ static void ui_task(void *) {
                 t_vpic = now;
             }
             if (h == VH_HOLD) {
-                video_hold = !video_hold;
+                s_video_hold = video_hold = !video_hold;
+                s_ui.draw_video(video_view(to, video_hold, video_rate));
+            }
+            if (h == VH_AUTO) {
+                s_set.autoscan = !s_set.autoscan;
+                settings_save();
+            }
+            static uint8_t auto_shown;               /* here, or FPV AUTOSCAN */
+            if (auto_shown != s_set.autoscan) {
+                auto_shown = s_set.autoscan;
                 s_ui.draw_video(video_view(to, video_hold, video_rate));
             }
             unsigned pics = s_vid->pictures;
@@ -1485,8 +1592,11 @@ static void ui_task(void *) {
                 video_seen = pics;
                 t_vpic = now;
             }
-            if (to != mhz || now - t_vstat >= 500000) {
+            static int scan_shown, mhz_shown;
+            if (to != mhz_shown || s_video_scan != scan_shown || now - t_vstat >= 500000) {
                 t_vstat = now;
+                scan_shown = s_video_scan;
+                mhz_shown = to;
                 s_ui.draw_video_status(video_view(to, video_hold, video_rate));
             }
             /* the new rows, a few at a time: drawing takes the CPU from the receiver */

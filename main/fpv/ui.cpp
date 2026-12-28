@@ -997,7 +997,7 @@ void Renderer::draw_wifi(const WifiView &w) {
 }
 
 /* ------------------------------------------------------------- video page */
-constexpr int VB_X0 = VP_X + VP_W + 4, VB_N = 5, VB_H = SCR_H / VB_N;
+constexpr int VB_X0 = VP_X + VP_W + 4, VB_N = 6, VB_H = SCR_H / VB_N;
 
 VideoHit video_hit(int x, int y) {
     if (x < VB_X0 - SX(4)) return VH_NONE;
@@ -1022,11 +1022,11 @@ int spectrum_mhz(const UiView &v, int x, int y) {
 
 void Renderer::draw_video(const VideoView &w) {
     lgfx::LovyanGFX &d = *dst_;
-    static const char *const TEXT[VB_N] = {"CLOSE", "+1", "-1", "CH >", "HOLD"};
+    static const char *const TEXT[VB_N] = {"CLOSE", "+1", "-1", "CH >", "AUTO", "HOLD"};
     d.startWrite();
     d.setTextDatum(textdatum_t::middle_center);
     for (int i = 0; i < VB_N; i++) {
-        bool on = i == VB_N - 1 && w.hold;
+        bool on = (i == VB_N - 1 && w.hold) || (i == VB_N - 2 && w.autoscan);
         d.fillRoundRect(VB_X0, i * VB_H + 2, SCR_W - VB_X0, VB_H - 4, 5, rgb(UI_RGB[on ? C_BTN_ON : C_BTN]));
         d.setFont(i == 1 || i == 2 ? F_L : F_M);
         d.setTextColor(rgb(UI_RGB[on ? C_BG : C_TEXT]));
@@ -1044,12 +1044,16 @@ void Renderer::draw_video_status(const VideoView &w) {
     d.setFont(F_M);
     d.setTextDatum(textdatum_t::middle_left);
     d.setTextColor(rgb(UI_RGB[C_TEXT]), bg);
-    snprintf(b, sizeof(b), " %s%s%d MHz", w.name, w.name[0] ? "  " : "", w.mhz);
+    if (w.scan < 0) snprintf(b, sizeof(b), " AUTO SCAN");
+    else snprintf(b, sizeof(b), " %s%s%d MHz", w.name, w.name[0] ? "  " : "", w.mhz);
     d.setTextPadding(SX(130));
     d.drawString(b, 0, VP_Y / 2);
     d.setFont(F_S);
     d.setTextDatum(textdatum_t::middle_right);
-    if (w.clip_permille >= 200) {
+    if (w.scan) {
+        snprintf(b, sizeof(b), "%s ", w.scan < 0 ? "sweeping 5.8 GHz" : "scan: video?");
+        d.setTextColor(rgb(UI_RGB[C_DEV_WARN]), bg);
+    } else if (w.clip_permille >= 200) {
         snprintf(b, sizeof(b), "SAT ");
         d.setTextColor(rgb(UI_RGB[C_ERR]), bg);
     } else if (w.sync == 2) {
