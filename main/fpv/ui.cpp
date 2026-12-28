@@ -1005,19 +1005,32 @@ VideoHit video_hit(int x, int y) {
     return (VideoHit)(VH_CLOSE + (i < 0 ? 0 : i > VB_N - 1 ? VB_N - 1 : i));
 }
 
-int spectrum_mhz(const UiView &v, int x, int y) {
-    if (y < SPEC_Y || y >= AXIS_Y + AXIS_H || v.plan.nbins <= 0) return 0;
-    const float f = (float)v.plan.start_mhz + ((float)x + 0.5f) / SCR_W * (float)v.plan.nbins / DSP_BINS_PER_MHZ;
-    const UiChannel *near = nullptr;
-    float best = FPV_VIDEO_SNAP_MHZ;
+static bool on_spectrum(const UiView &v, int x, int y, float *mhz) {
+    if (y < SPEC_Y || y >= AXIS_Y + AXIS_H || v.plan.nbins <= 0) return false;
+    *mhz = (float)v.plan.start_mhz + ((float)x + 0.5f) / SCR_W * (float)v.plan.nbins / DSP_BINS_PER_MHZ;
+    return true;
+}
+
+int spectrum_channel(const UiView &v, int x, int y) {
+    float f, best = FPV_VIDEO_SNAP_MHZ;
+    int near = -1;
+    if (!on_spectrum(v, x, y, &f)) return -1;
     for (int i = 0; i < v.nch; i++) {
         float d = fabsf(f - (float)v.ch[i].nominal_mhz);
-        if (d <= best) { best = d; near = &v.ch[i]; }
+        if (d <= best) { best = d; near = i; }
     }
-    if (!near) return (int)(f + 0.5f);
+    return near;
+}
+
+int spectrum_mhz(const UiView &v, int x, int y) {
+    float f;
+    if (!on_spectrum(v, x, y, &f)) return 0;
+    const int i = spectrum_channel(v, x, y);
+    if (i < 0) return (int)(f + 0.5f);
     /* a channel: where its signal was measured, else the nominal centre */
-    if (near->m.present && near->smoothed == near->smoothed) return (int)(near->smoothed + 0.5f);
-    return near->nominal_mhz;
+    const UiChannel &c = v.ch[i];
+    if (c.m.present && c.smoothed == c.smoothed) return (int)(c.smoothed + 0.5f);
+    return c.nominal_mhz;
 }
 
 void Renderer::draw_video(const VideoView &w) {

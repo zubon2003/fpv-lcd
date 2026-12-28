@@ -162,6 +162,8 @@ enum VideoHit : uint8_t { VH_NONE = 0, VH_CLOSE, VH_UP, VH_DOWN, VH_CHANNEL, VH_
 VideoHit video_hit(int x, int y);
 /* the frequency under a tap on the spectrum, 0 when it is not on it */
 int spectrum_mhz(const UiView &v, int x, int y);
+/* the channel (index) under a tap on the spectrum, -1 when none is near */
+int spectrum_channel(const UiView &v, int x, int y);
 
 class Renderer {
 public:
