@@ -19,8 +19,9 @@ extern "C" {
 #define VID_W 400
 #define VID_H 240                       /* rows of one field kept (PAL: 5 of 6) */
 #define VID_IQ_SAMPLES 16380            /* one capture, 40 MS/s */
-#define VID_DECIM 4                     /* 40 -> 10 MS/s */
+#define VID_DECIM 4                     /* 40 -> 10 MS/s (the default; vid_set_decim) */
 #define VID_BB (VID_IQ_SAMPLES / VID_DECIM)
+#define VID_BB_MAX VID_IQ_SAMPLES       /* bb for a capture at 10 MS/s (decim 1) */
 #define VID_PHASE_LUT 4096              /* 64 x 64 */
 #define VID_LSB_PER_MHZ 410             /* demodulated units */
 
@@ -29,7 +30,9 @@ typedef enum { VID_NO_SYNC = 0, VID_LINES, VID_LOCKED } vid_state_t;
 typedef struct {
     /* buffers, given to vid_init */
     uint16_t *lut;                      /* VID_PHASE_LUT: 65536 = one turn */
-    int16_t *bb;                        /* VID_BB */
+    int16_t *bb;                        /* VID_BB, or VID_BB_MAX with vid_set_decim */
+    int decim;                          /* capture samples per 0.1 us: 4 (40 MS/s), 2, 1 (10 MS/s) */
+    int span;                           /* whole lines one capture is counted for */
     uint8_t *pic;                       /* VID_W * VID_H grey */
     volatile uint8_t *dirty;            /* VID_H: row written, not drawn yet */
 
@@ -57,6 +60,9 @@ typedef struct {
 } vid_t;
 
 void vid_init(vid_t *v, uint16_t *lut, int16_t *bb, uint8_t *pic, volatile uint8_t *dirty);
+/* Capture rate 40 / decim MS/s (decim 4, 2 or 1), captures of n samples; bb
+ * must hold n / decim. Starts the search again. */
+void vid_set_decim(vid_t *v, int decim, unsigned n);
 /* New frequency: forget the sync, black picture. */
 void vid_reset(vid_t *v);
 /* The same, the picture left alone. */

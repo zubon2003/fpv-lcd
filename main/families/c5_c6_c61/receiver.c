@@ -1,5 +1,6 @@
 /* Shared ESP32-C5/C6/C61 burst receiver. Chip differences: target-selected chip.h. */
 #include <inttypes.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
@@ -320,14 +321,47 @@ bool sdr_hw_capture(unsigned n, const uint32_t **iq) {
     *iq=IQ_BUFFER;
     return true;
 }
-bool sdr_hw_capture_at(int64_t at_us, unsigned n, const uint32_t **iq, int64_t *start_us) {
+/* phy_printf (linked with --wrap): ESP_LOG takes a mutex, which asserts while
+ * a timed capture has the scheduler stopped. Those lines wait here and are
+ * printed after the capture; the rest go out as in esp_phy's lib_printf. */
+static char phy_held[160];
+static volatile unsigned phy_held_n;
+int __wrap_phy_printf(const char *format, ...) {
+    char temp[80];
+    va_list arg;
+    va_start(arg, format);
+    int len = vsnprintf(temp, sizeof(temp), format, arg);
+    va_end(arg);
+    int i = (int)strnlen(temp, sizeof(temp)) - 1;
+    while (i >= 0 && (temp[i] == '\n' || temp[i] == '\r' || temp[i] == ' ')) temp[i--] = 0;
+    if (i < 0) return len;
+    if (xTaskGetSchedulerState() == taskSCHEDULER_SUSPENDED) {
+        if (!phy_held_n) snprintf(phy_held, sizeof(phy_held), "%s", temp);
+        phy_held_n++;
+    } else {
+        ESP_LOGI("phy", "%s", temp);
+    }
+    return len;
+}
+static void phy_held_flush(void) {
+    static int64_t last;
+    if (!phy_held_n) return;
+    int64_t now = esp_timer_get_time();
+    if (last && now - last < 1000000) return;   /* at most once a second; the count adds up */
+    last = now;
+    ESP_LOGW("phy", "during a timed capture (%u line(s)), first: %s", phy_held_n, phy_held);
+    phy_held_n = 0;
+}
+bool sdr_hw_capture_at(int64_t at_us, unsigned n, unsigned rate, const uint32_t **iq, int64_t *start_us) {
     unsigned us;
     if(n<256)n=256;
     if(n>IQ_WORDS)n=IQ_WORDS;
     prepare_rx();                           /* never with the scheduler stopped */
     timed_target=at_us>0?at_us:1;
-    bool ok=acquire_iq(n,1,&us);            /* rate code 1 = 40 MS/s */
+    if(rate<1||rate>3)rate=1;
+    bool ok=acquire_iq(n,rate,&us);         /* rate code 1/2/3 = 40/20/10 MS/s */
     timed_target=0;
+    phy_held_flush();
     if(!ok)return false;
     *iq=IQ_BUFFER;*start_us=timed_start;
     return true;

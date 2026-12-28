@@ -997,7 +997,7 @@ void Renderer::draw_wifi(const WifiView &w) {
 }
 
 /* ------------------------------------------------------------- video page */
-constexpr int VB_X0 = VP_X + VP_W + 4, VB_N = 6, VB_H = SCR_H / VB_N;
+constexpr int VB_X0 = VP_X + VP_W + 4, VB_N = 5, VB_H = SCR_H / VB_N;
 
 VideoHit video_hit(int x, int y) {
     if (x < VB_X0 - SX(4)) return VH_NONE;
@@ -1035,7 +1035,7 @@ int plot_mhz(const UiView &v, int x, int y) {
 
 void Renderer::draw_video(const VideoView &w) {
     lgfx::LovyanGFX &d = *dst_;
-    static const char *const TEXT[VB_N] = {"CLOSE", "+1", "-1", "CH >", "AUTO", "HOLD"};
+    static const char *const TEXT[VB_N] = {"CLOSE", "CH <", "CH >", "AUTO", "HOLD"};
     d.startWrite();
     d.setTextDatum(textdatum_t::middle_center);
     for (int i = 0; i < VB_N; i++) {

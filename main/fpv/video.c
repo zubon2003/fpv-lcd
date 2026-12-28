@@ -8,7 +8,7 @@
 #define T_NTSC_Q8 162702
 #define T_PAL_Q8 163840
 #define TOL 6                           /* a sync edge this close to the grid fits it */
-#define MAX_PULSES 40
+#define MAX_PULSES 96                   /* 26 lines and a vertical sync at 10 MS/s */
 
 typedef struct { int16_t at, len; } pulse_t;
 
@@ -24,6 +24,8 @@ void vid_init(vid_t *v, uint16_t *lut, int16_t *bb, uint8_t *pic, volatile uint8
     v->pic = pic;
     v->dirty = dirty;
     v->rnd = 1;
+    v->decim = VID_DECIM;
+    v->span = 5;
     for (int q = 0; q < 64; q++)
         for (int i = 0; i < 64; i++) {
             /* the upper 6 of the 10 bits, two's complement; complex = I - jQ,
@@ -32,6 +34,15 @@ void vid_init(vid_t *v, uint16_t *lut, int16_t *bb, uint8_t *pic, volatile uint8
             lut[(q << 6) | i] = (uint16_t)(int32_t)lround(a * 65536.0);
         }
     vid_reset(v);
+}
+
+void vid_set_decim(vid_t *v, int decim, unsigned n) {
+    v->decim = decim == 1 || decim == 2 ? decim : 4;
+    /* lines whose sync and whole picture part are surely inside: the capture
+     * starts a quarter line (15.9 us) before a sync */
+    int nbb = (int)(n / (unsigned)v->decim), s = (nbb - 159 - 635) * 10 / 6355;
+    v->span = s < 1 ? 1 : s;
+    vid_search(v);
 }
 
 static void start_pass(vid_t *v) {
@@ -72,10 +83,11 @@ void vid_reset(vid_t *v) {
 static inline int32_t iq_i(uint32_t w) { return (int32_t)(w << 22) >> 22; }
 static inline int32_t iq_q(uint32_t w) { return (int32_t)(w << 12) >> 22; }
 
-/* Phase steps, summed over VID_DECIM samples: frequency at 10 MS/s. */
+/* Phase steps, summed over decim samples: frequency at 10 MS/s. */
 static void demod(vid_t *v, const uint32_t *iq, int nbb) {
     uint32_t sum = 0, clip = 0, cnt = 0;
-    for (int k = 0; k < nbb * VID_DECIM; k += 16, cnt++) {
+    const int dec = v->decim;
+    for (int k = 0; k < nbb * dec; k += 16, cnt++) {
         int32_t a = abs(iq_i(iq[k])), b = abs(iq_q(iq[k]));
         sum += (uint32_t)(a + b);
         clip += a >= 510 || b >= 510;
@@ -89,11 +101,28 @@ static void demod(vid_t *v, const uint32_t *iq, int nbb) {
     uint32_t prev = 0;
     const int inv = v->inverted ? -1 : 1;
 #define STEP(j) p = lut[((iq[j] >> 4) & 63) | ((iq[j] >> 8) & 0xFC0)]; s += (int16_t)(p - prev); prev = p
-    for (int k = 0; k < nbb; k++, iq += VID_DECIM) {
-        int32_t s = 0;
-        uint32_t p;
-        STEP(0); STEP(1); STEP(2); STEP(3);
-        out[k] = (int16_t)((s >> 4) * inv);
+    if (dec == 4) {
+        for (int k = 0; k < nbb; k++, iq += 4) {
+            int32_t s = 0;
+            uint32_t p;
+            STEP(0); STEP(1); STEP(2); STEP(3);
+            out[k] = (int16_t)((s >> 4) * inv);
+        }
+    } else if (dec == 2) {
+        for (int k = 0; k < nbb; k++, iq += 2) {
+            int32_t s = 0;
+            uint32_t p;
+            STEP(0); STEP(1);
+            out[k] = (int16_t)((s >> 4) * inv);
+        }
+    } else {
+        /* one step per 0.1 us: it wraps past +-5 MHz from the tuned frequency */
+        for (int k = 0; k < nbb; k++, iq++) {
+            int32_t s = 0;
+            uint32_t p;
+            STEP(0);
+            out[k] = (int16_t)((s >> 4) * inv);
+        }
     }
 #undef STEP
     out[0] = out[1];                    /* no sample before the first one */
@@ -253,10 +282,11 @@ int64_t vid_next(vid_t *v, int64_t now, int lead) {
     const int t_q8 = line_q8(v), lines = (int)(v->field_q8 / t_q8);
     int64_t base = v->v_time * 256 + fields_to(v, t0) * v->field_q8;
     int l0 = (int)((t0 * 256 - base) / t_q8) + 1, best = -1, best_n = 0;
-    int want = v->left < 5 ? v->left : 5;
+    const int span = v->span;
+    int want = v->left < span ? v->left : span;
     for (int k = 0; k < lines; k++) {
         int c = 0;
-        for (int j = 0; j < 5; j++) {
+        for (int j = 0; j < span; j++) {
             int l = l0 + k + j;
             if (l >= lines) l -= lines;
             int r = pic_row(v, l);
@@ -313,7 +343,8 @@ static void on_vsync(vid_t *v, int64_t at) {
 }
 
 void vid_feed(vid_t *v, int64_t t, const uint32_t *iq, unsigned n) {
-    const int nbb = (int)(n / VID_DECIM) > VID_BB ? VID_BB : (int)(n / VID_DECIM);
+    const int nmax = v->decim == 4 ? VID_BB : VID_BB_MAX;
+    const int nbb = (int)(n / (unsigned)v->decim) > nmax ? nmax : (int)(n / (unsigned)v->decim);
     pulse_t p[MAX_PULSES];
     demod(v, iq, nbb);
     const int16_t *x = v->bb;
@@ -401,7 +432,7 @@ void vid_feed(vid_t *v, int64_t t, const uint32_t *iq, unsigned n) {
         }
     }
     /* tried, seen or not: weak lines keep their old content */
-    for (int k = 0; k < 5; k++) {
+    for (int k = 0; k < v->span; k++) {
         int r = pic_row(v, row_at(v, t + 159 + ((k * t_q8) >> 8)));
         if (r >= 0 && !v->got[r]) { v->got[r] = 1; v->left--; }
     }

@@ -88,6 +88,17 @@ fpv_cmd_kind_t fpv_parse(const char *line, const char *const *single, int nsingl
             return bad(c, "WIFI <1..14|36..177> [50..10000 ms]");
         return c->kind = FC_WIFI;
     }
+    if (!strcmp(w, "VRATE")) {
+        char m[24];
+        word(p, m, sizeof(m));
+        c->ms = 0;
+        if (!strcmp(a, "40")) c->ival = 1;
+        else if (!strcmp(a, "20")) c->ival = 2;
+        else if (!strcmp(a, "10")) c->ival = 3;
+        else return bad(c, "VRATE 40|20|10 [11..48 MHz]");
+        if (m[0] && (!to_int(m, &c->ms) || c->ms < 11 || c->ms > 48)) return bad(c, "VRATE 40|20|10 [11..48 MHz]");
+        return c->kind = FC_VRATE;
+    }
     if (!strcmp(w, "AUTOSCAN")) {
         if (!strcmp(a, "ON")) c->ival = 1;
         else if (!strcmp(a, "OFF")) c->ival = 0;

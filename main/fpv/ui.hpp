@@ -159,7 +159,7 @@ struct VideoView {
     int gain;                  /* automatic, not SETUP's */
     int clip_permille;
 };
-enum VideoHit : uint8_t { VH_NONE = 0, VH_CLOSE, VH_UP, VH_DOWN, VH_CHANNEL, VH_AUTO, VH_HOLD };
+enum VideoHit : uint8_t { VH_NONE = 0, VH_CLOSE, VH_CH_PREV, VH_CHANNEL, VH_AUTO, VH_HOLD };
 VideoHit video_hit(int x, int y);
 /* the frequency under a tap on the spectrum or waterfall, 0 when it is on neither */
 int plot_mhz(const UiView &v, int x, int y);

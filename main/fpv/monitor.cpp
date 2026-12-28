@@ -280,6 +280,13 @@ static volatile int s_video_mhz;
 static volatile int s_open_video = -1;      /* FPV VIDEO: MHz to open, 0 = close */
 static volatile int s_video_scan;           /* auto scan: SCAN_SWEEPING, the MHz being checked, 0 no */
 static volatile int s_video_gain;           /* the video page's own gain */
+/* Video capture rate (test, FPV VRATE): code 1/2/3 = 40/20/10 MS/s, and the
+ * analog filter for it (MHz). Slower captures cover more lines each, in a
+ * narrower RF band. */
+static volatile int s_vid_rate = 2;          /* 20 MS/s: about 11 lines a capture, 18 MHz of RF */
+static volatile int s_vid_bw = 18;
+static int vid_rate_msps(int code) { return code == 3 ? 10 : code == 2 ? 20 : 40; }
+static int vid_rate_bw(int code) { return code == 3 ? 11 : code == 2 ? 18 : FPV_VIDEO_BW_MHZ; }
 static volatile bool s_video_hold;          /* the picture is frozen: no scan either */
 static vid_t *s_vid;                        /* allocated the first time */
 static volatile bool s_shutdown;            /* receiver -> UI: battery low */
@@ -591,7 +598,7 @@ static fpv_cmd_kind_t parse_line(const char *line, fpv_cmd_t *c) {
 
 static void fpv_command(const char *line, const sweep_plan_t &plan, int gain) {
     fpv_cmd_t c;
-    char r[200];
+    char r[320];
     switch (parse_line(line, &c)) {
     case FC_HELLO:
         snprintf(r, sizeof(r), "FPV %d bin_hz=%d maxbins=%d step=%d usable=%.0f dc_khz=%.0f samples=%d\n",
@@ -625,6 +632,12 @@ static void fpv_command(const char *line, const sweep_plan_t &plan, int gain) {
     case FC_WIFI:
         wifi_listen_reply(c.ival, c.ms);
         return;
+    case FC_VRATE:
+        s_vid_bw = c.ms ? c.ms : vid_rate_bw(c.ival);
+        s_vid_rate = c.ival;
+        snprintf(r, sizeof(r), "OK rate=%d bw=%d\n", vid_rate_msps(c.ival), (int)s_vid_bw);
+        link_reply(r);
+        return;
     case FC_VIDEO:
         s_open_video = c.ival;
         link_reply("OK\n");
@@ -632,10 +645,11 @@ static void fpv_command(const char *line, const sweep_plan_t &plan, int gain) {
     case FC_VIDEOSTATE:
         if (!s_vid || !s_video_mhz) { link_reply("VIDEO mhz=0\n"); return; }
         snprintf(r, sizeof(r),
-                 "VIDEO mhz=%d sync=%d std=%s inv=%d pictures=%u depth_khz=%d field_us=%d level=%d clip=%d gain=%d auto=%d scan=%d\n",
+                 "VIDEO mhz=%d sync=%d std=%s inv=%d pictures=%u depth_khz=%d field_us=%d level=%d clip=%d gain=%d auto=%d scan=%d rate=%d bw=%d span=%d\n",
                  (int)s_video_mhz, (int)s_vid->state, s_vid->pal ? "PAL" : "NTSC", s_vid->inverted ? 1 : 0,
                  s_vid->pictures, (int)(s_vid->depth * 1000 / VID_LSB_PER_MHZ), (int)(s_vid->field_q8 / 2560),
-                 s_vid->level, s_vid->clip_permille, gain, s_set.autoscan ? 1 : 0, (int)s_video_scan);
+                 s_vid->level, s_vid->clip_permille, gain, s_set.autoscan ? 1 : 0, (int)s_video_scan,
+                 vid_rate_msps(s_vid_rate), (int)s_vid_bw, s_vid->span);
         link_reply(r);
         return;
     case FC_WIFICHECK:
@@ -717,10 +731,11 @@ struct VideoRx {
     int asked;                               /* s_video_mhz when the scan began */
     unsigned n;
     unsigned scans;                          /* in a row without a picture */
+    int rate;                                /* s_vid_rate in s_vid */
 };
 
 static void video_tune(VideoRx &r, int mhz) {
-    sdr_hw_bandwidth(FPV_VIDEO_BW_MHZ);
+    sdr_hw_bandwidth((unsigned)s_vid_bw);
     r.mhz = sdr_hw_tune((unsigned)mhz) ? mhz : 0;
     r.gmax = sdr_hw_gain_max();
     if (r.gmax <= 0 || r.gmax > FPV_GAIN_MAX) r.gmax = FPV_GAIN_MAX;
@@ -736,7 +751,7 @@ static void video_step(VideoRx &r) {
     while (at - esp_timer_get_time() > 2500) vTaskDelay(1);
     const uint32_t *iq;
     int64_t start;
-    if (!sdr_hw_capture_at(at, VID_IQ_SAMPLES, &iq, &start)) {
+    if (!sdr_hw_capture_at(at, VID_IQ_SAMPLES, (unsigned)r.rate, &iq, &start)) {
         s_rx_errors++;
         vTaskDelay(1);
         return;
@@ -810,6 +825,11 @@ static void run_video(const sweep_plan_t &plan) {
     int64_t t_ok = esp_timer_get_time();     /* last time there was a picture (or a new frequency) */
     while (int want = s_video_mhz) {
         if (!video_service(r)) break;
+        if (r.rate != s_vid_rate) {              /* FPV VRATE: a new rate, filter and sync */
+            r.rate = s_vid_rate;
+            vid_set_decim(s_vid, 4 / (1 << (r.rate - 1)), VID_IQ_SAMPLES);
+            r.mhz = 0;
+        }
         if (want != r.mhz) {
             video_tune(r, want);
             if (!r.mhz) break;
@@ -1163,6 +1183,18 @@ static int video_next_channel(int mhz) {
     return up ? up : low;
 }
 
+/* The group's channel below mhz (more than 3 MHz down), round to the top. */
+static int video_prev_channel(int mhz) {
+    Lineup l = group_lineup(s_set.mode);
+    int down = 0, high = 0;
+    for (int i = 0; i < l.n; i++) {
+        int f = l.ch[i].freq_mhz;
+        if (f > high) high = f;
+        if (f < mhz - 3 && f > down) down = f;
+    }
+    return down ? down : high;
+}
+
 static void clear_all() {
     reset_measurement();
     flash_message("cleared");
@@ -1423,6 +1455,7 @@ static void ui_task(void *) {
             return;
         }
         page = PG_VIDEO;
+        video_touch = VH_NONE;               /* the press that opened it is no button here */
         s_video_hold = video_hold = false;
         video_rate = 0;
         video_seen = 0;
@@ -1553,10 +1586,6 @@ static void ui_task(void *) {
                 touch_t0 = t_repeat = now;
                 h = video_touch = video_hit((int)tx, (int)ty);
                 touch_hit = HIT_NONE;
-            } else if (t && (video_touch == VH_UP || video_touch == VH_DOWN) && now - touch_t0 > 500000 &&
-                       now - t_repeat > 150000) {
-                t_repeat = now;
-                h = video_touch;
             } else if (!t && touching) {
                 touching = false;
             }
@@ -1564,7 +1593,7 @@ static void ui_task(void *) {
                 back_to_main(now);
                 continue;
             }
-            int to = h == VH_UP ? mhz + 1 : h == VH_DOWN ? mhz - 1 : h == VH_CHANNEL ? video_next_channel(mhz) : mhz;
+            int to = h == VH_CH_PREV ? video_prev_channel(mhz) : h == VH_CHANNEL ? video_next_channel(mhz) : mhz;
             if (to < FPV_VIDEO_MIN_MHZ) to = FPV_VIDEO_MIN_MHZ;
             if (to > FPV_VIDEO_MAX_MHZ) to = FPV_VIDEO_MAX_MHZ;
             if (to != mhz) {
@@ -1602,7 +1631,7 @@ static void ui_task(void *) {
             }
             /* the new rows, a few at a time: drawing takes the CPU from the receiver */
             if (!video_hold) {
-                int budget = 20;
+                int budget = VID_H;          /* test: every new row at once */
                 s_lcd.startWrite();
                 for (int k = 0; k < VID_H && budget; k++) {
                     int y = video_row;
@@ -1693,16 +1722,9 @@ static void ui_task(void *) {
             draw_all_now(now);
         } else if (!t && touching) {
             touching = false;
-            /* a short tap on a group's spectrum zooms into that channel (1CH),
-             * like its card; on the waterfall, or anywhere on the plots in 1CH
-             * (and PC), it shows the picture of what is there */
-            if (touch_hit == HIT_PLOT && !long_done && is_group(s_view.mode) && video_y < WF_Y) {
-                int i = plot_channel(s_view, video_x, video_y);
-                if (i >= 0) {
-                    choose((Mode)s_set.mode, i);
-                    draw_all_now(now);
-                }
-            } else if (touch_hit == HIT_PLOT && !long_done) {
+            /* a short tap on the spectrum or the waterfall (any view) shows the
+             * picture of what is there; a group's card zooms into its channel */
+            if (touch_hit == HIT_PLOT && !long_done) {
                 int mhz = plot_mhz(s_view, video_x, video_y);
                 if (mhz >= FPV_VIDEO_MIN_MHZ && mhz <= FPV_VIDEO_MAX_MHZ) open_video(mhz, now);
             }
@@ -1751,12 +1773,21 @@ static void *big_alloc(size_t bytes, bool internal = false) {
 /* The video page's buffers, the first time it opens. The demodulator writes
  * into s_work: the sweep starts over afterwards. */
 static bool video_alloc() {
-    static_assert(sizeof(float) * SWEEP_MAX_BINS >= sizeof(int16_t) * VID_BB, "s_work holds the demodulated capture");
     if (s_vid) return true;
-    vid_t *v = (vid_t *)big_alloc(sizeof(vid_t), true);
-    uint16_t *lut = (uint16_t *)big_alloc(sizeof(uint16_t) * VID_PHASE_LUT, true);
-    uint8_t *dirty = (uint8_t *)big_alloc(VID_H, true);
+    /* internal SRAM first (the demodulator reads them on every sample), PSRAM
+     * when the internal heap has no room left */
+    auto fast_alloc = [](size_t bytes) {
+        void *p = big_alloc(bytes, true);
+        if (!p && s_have_psram) p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        return p;
+    };
+    vid_t *v = (vid_t *)fast_alloc(sizeof(vid_t));
+    uint16_t *lut = (uint16_t *)fast_alloc(sizeof(uint16_t) * VID_PHASE_LUT);
+    uint8_t *dirty = (uint8_t *)fast_alloc(VID_H);
     uint8_t *pic = s_have_psram ? (uint8_t *)big_alloc(VID_W * VID_H) : nullptr;
+    /* the demodulated capture: up to 32 KB at 10 MS/s */
+    int16_t *bb = s_have_psram ? (int16_t *)big_alloc(sizeof(int16_t) * VID_BB_MAX) : nullptr;
+    if (!bb) { heap_caps_free(pic); pic = nullptr; }
     if (!v || !lut || !dirty || !pic) {
         heap_caps_free(v);
         heap_caps_free(lut);
@@ -1764,7 +1795,7 @@ static bool video_alloc() {
         heap_caps_free(pic);
         return false;
     }
-    vid_init(v, lut, (int16_t *)s_work, pic, dirty);
+    vid_init(v, lut, bb, pic, dirty);
     s_vid = v;
     return true;
 }
