@@ -21,6 +21,8 @@
  *                                36..177, for ms (default 2000): one WIFI line, an AP
  *                                line per beacon source, then END
  *   FPV WIFICHECK <4CH|4CH2|4CH3|3CH>   open the LCD's Wi-Fi check of a group
+ *   FPV VIDEO <MHz>|OFF          slow monochrome picture of 5000..6000 MHz on the LCD
+ *   FPV VIDEO?                   -> VIDEO mhz=5780 sync=2 std=NTSC inv=0 pictures=12 ...
  *   FPV TOUCH?                   the last touches: TOUCH <ms> <x> <y> <page> <held ms>, then END
  *   FPV SPAN <start> <stop> [ch,ch,...]
  *                                sweep any span (MHz) and show up to 4
@@ -48,12 +50,12 @@ void fpv_encode(const float *lin, int n, uint16_t *out);
 
 typedef enum {
     FC_BAD = -1, FC_NONE = 0, FC_HELLO, FC_STATE, FC_STREAM, FC_MODE, FC_CH, FC_GAIN, FC_SNR, FC_SPAN,
-    FC_NOLCD, FC_LCD, FC_WIFI, FC_WIFICHECK, FC_TOUCHLOG,
+    FC_NOLCD, FC_LCD, FC_WIFI, FC_WIFICHECK, FC_TOUCHLOG, FC_VIDEO, FC_VIDEOSTATE,
 } fpv_cmd_kind_t;
 
 typedef struct {
     fpv_cmd_kind_t kind;
-    int ival;                       /* STREAM 1/0, MODE 0..4 (ui.hpp's Mode), CH index, GAIN (-1 AGC), SNR */
+    int ival;                       /* VIDEO MHz (0 off), STREAM 1/0, MODE 0..4 (ui.hpp's Mode), CH index, GAIN (-1 AGC), SNR */
     float start, stop;              /* SPAN */
     int nch;
     fpv_channel_t ch[FPV_LINK_MAX_CH];

@@ -61,7 +61,16 @@ fpv_cmd_kind_t fpv_parse(const char *line, const char *const *single, int nsingl
     if (!strcmp(w, "NOLCD")) return c->kind = FC_NOLCD;
     if (!strcmp(w, "LCD")) return c->kind = FC_LCD;
     if (!strcmp(w, "TOUCH?")) return c->kind = FC_TOUCHLOG;
+    if (!strcmp(w, "VIDEO?")) return c->kind = FC_VIDEOSTATE;
     p = word(p, a, sizeof(a));
+    if (!strcmp(w, "VIDEO")) {
+        fpv_channel_t ch;
+        if (!strcmp(a, "OFF")) c->ival = 0;
+        else if (!fpv_channel_parse(a, &ch) && ch.freq_mhz >= FPV_VIDEO_MIN_MHZ && ch.freq_mhz <= FPV_VIDEO_MAX_MHZ)
+            c->ival = ch.freq_mhz;
+        else return bad(c, "VIDEO <5000..6000 or a channel>|OFF");
+        return c->kind = FC_VIDEO;
+    }
     if (!strcmp(w, "WIFICHECK")) {
         if (!strcmp(a, "4CH")) c->ival = 0;           /* values of ui.hpp's Mode */
         else if (!strcmp(a, "3CH")) c->ival = 1;

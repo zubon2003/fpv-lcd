@@ -88,6 +88,14 @@
 #define FPV_BAT_EMPTY_MV 3300   /* battery icon: empty .. full */
 #define FPV_BAT_FULL_MV 4150
 
+/* Video page: a slow monochrome picture of one frequency (video.h). */
+#define FPV_VIDEO_BW_MHZ 27     /* analog filter; 24.. keeps the sweep's PHY mode */
+#define FPV_VIDEO_MIN_MHZ 5000
+#define FPV_VIDEO_MAX_MHZ 6000
+#define FPV_VIDEO_SNAP_MHZ 9    /* a tap this close to a channel means that channel */
+#define FPV_VIDEO_LEVEL_LO 50   /* mean |I|, |Q| kept between these by the gain */
+#define FPV_VIDEO_LEVEL_HI 260
+
 /* Display. */
 #define FPV_BW_MARK_INNER_MHZ 9.0f
 #define FPV_BW_MARK_OUTER_MHZ 17.0f

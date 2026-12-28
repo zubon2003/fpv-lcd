@@ -1,0 +1,67 @@
+/* A simple monochrome picture from analogue FPV video (FM-ATV, NTSC / PAL),
+ * out of the C5's short snapshots.
+ *
+ * The C5 cannot stream I/Q here: one capture is at most 16380 samples, 410 us
+ * at 40 MS/s, about six lines. So the picture is put together like a sampling
+ * oscilloscope does: find the vertical sync once, predict it from then on,
+ * and trigger each capture where lines are still missing. A full picture
+ * takes some tens of captures, so anything that moves is torn between them.
+ *
+ * No ESP-IDF in here (the host test runs the same code). Times are in ticks
+ * of 0.1 us, which is also the sample period after the demodulator. */
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define VID_W 400
+#define VID_H 240                       /* rows of one field kept (PAL: 5 of 6) */
+#define VID_IQ_SAMPLES 16380            /* one capture, 40 MS/s */
+#define VID_DECIM 4                     /* 40 -> 10 MS/s */
+#define VID_BB (VID_IQ_SAMPLES / VID_DECIM)
+#define VID_PHASE_LUT 4096              /* 64 x 64 */
+#define VID_LSB_PER_MHZ 410             /* demodulated units */
+
+typedef enum { VID_NO_SYNC = 0, VID_LINES, VID_LOCKED } vid_state_t;
+
+typedef struct {
+    /* buffers, given to vid_init */
+    uint16_t *lut;                      /* VID_PHASE_LUT: 65536 = one turn */
+    int16_t *bb;                        /* VID_BB */
+    uint8_t *pic;                       /* VID_W * VID_H grey */
+    volatile uint8_t *dirty;            /* VID_H: row written, not drawn yet */
+
+    vid_state_t state;
+    bool pal, inverted;
+    int32_t tip, blank;                 /* sync tip and blanking, demodulated units */
+    int32_t depth;                      /* blank - tip, eased; 0 = none yet */
+    int level;                          /* mean of |I| and |Q| of the last capture */
+    int clip_permille;
+    unsigned pictures;                  /* complete passes */
+
+    /* internal */
+    int64_t v_time;                     /* a vertical sync start */
+    int64_t field_q8;                   /* field period, ticks * 256 */
+    int64_t v_check;                    /* when to look at the sync again */
+    int v_step;                         /* fields until the next look */
+    int v_miss, h_miss, inv_miss;
+    int64_t aim_t;                      /* the capture asked for: when */
+    bool aim_v;                         /* the capture asked for is at a sync */
+    uint8_t got[VID_H];                 /* rows tried in this pass */
+    int left;
+    uint32_t rnd;
+} vid_t;
+
+void vid_init(vid_t *v, uint16_t *lut, int16_t *bb, uint8_t *pic, volatile uint8_t *dirty);
+/* New frequency: forget the sync, black picture. */
+void vid_reset(vid_t *v);
+/* When to trigger the next capture (>= now + lead). */
+int64_t vid_next(vid_t *v, int64_t now, int lead);
+/* One capture (IQ10 words, 40 MS/s) triggered at t. */
+void vid_feed(vid_t *v, int64_t t, const uint32_t *iq, unsigned n);
+
+#ifdef __cplusplus
+}
+#endif

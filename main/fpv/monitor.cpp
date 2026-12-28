@@ -42,6 +42,7 @@ extern "C" {
 #include "fpv_config.h"
 #include "sdr_hw.h"
 #include "ui.hpp"
+#include "video.h"
 #include "logo.h"
 
 namespace fpv {
@@ -271,6 +272,11 @@ static TouchLog s_touch_log[TOUCH_LOG_N];
 static volatile unsigned s_touch_n;
 static volatile int s_page_shown, s_hold_shown;
 static volatile int s_open_wifi = -1;       /* FPV WIFICHECK: group to open */        /* last sweep: worst hop's saturated samples */
+/* Video page: UI -> receiver the frequency (0: off, the sweep runs); the
+ * receiver clears it when the PC takes the radio. */
+static volatile int s_video_mhz;
+static volatile int s_open_video = -1;      /* FPV VIDEO: MHz to open, 0 = close */
+static vid_t *s_vid;                        /* allocated the first time */
 static volatile bool s_shutdown;            /* receiver -> UI: battery low */
 
 /* ---------------------------------------------------------------- power */
@@ -613,6 +619,19 @@ static void fpv_command(const char *line, const sweep_plan_t &plan, int gain) {
     case FC_WIFI:
         wifi_listen_reply(c.ival, c.ms);
         return;
+    case FC_VIDEO:
+        s_open_video = c.ival;
+        link_reply("OK\n");
+        return;
+    case FC_VIDEOSTATE:
+        if (!s_vid || !s_video_mhz) { link_reply("VIDEO mhz=0\n"); return; }
+        snprintf(r, sizeof(r),
+                 "VIDEO mhz=%d sync=%d std=%s inv=%d pictures=%u depth_khz=%d field_us=%d level=%d clip=%d gain=%d\n",
+                 (int)s_video_mhz, (int)s_vid->state, s_vid->pal ? "PAL" : "NTSC", s_vid->inverted ? 1 : 0,
+                 s_vid->pictures, (int)(s_vid->depth * 1000 / VID_LSB_PER_MHZ), (int)(s_vid->field_q8 / 2560),
+                 s_vid->level, s_vid->clip_permille, gain);
+        link_reply(r);
+        return;
     case FC_WIFICHECK:
         if (!is_group(c.ival) || !has_wifi_page((Mode)c.ival)) {
             link_reply("ERR no WiFi check for that group\n");
@@ -669,6 +688,65 @@ static bool link_service(const sweep_plan_t &plan, int gain) {
     return raw || lent;
 }
 
+/* Between captures, so the ADC never runs during one. */
+static void check_battery() {
+    static int64_t t_bat;
+    static int low_reads;
+    int64_t now = esp_timer_get_time();
+    if (now - t_bat < (int64_t)FPV_BAT_CHECK_MS * 1000) return;
+    t_bat = now;
+    int mv = bat_read_mv();
+    s_bat_mv = mv;
+    low_reads = battery_low(mv, FPV_BAT_CUTOFF_MV) ? low_reads + 1 : 0;
+    if (low_reads >= FPV_BAT_LOW_READS) {
+        s_shutdown = true;                   /* the UI powers off */
+        for (;;) vTaskDelay(portMAX_DELAY);
+    }
+}
+
+/* The video page has the radio: one frequency, captures timed by video.c,
+ * until s_video_mhz goes to 0. */
+static void run_video(const sweep_plan_t &plan) {
+    int mhz = 0, gmax = 0;
+    int gain = s_set.gain < 0 ? FPV_DEFAULT_GAIN : s_set.gain;
+    unsigned n = 0;
+    sdr_hw_bandwidth(FPV_VIDEO_BW_MHZ);
+    while (int want = s_video_mhz) {
+        if (link_service(plan, gain)) {      /* the PC took the radio */
+            s_video_mhz = 0;
+            break;
+        }
+        check_battery();
+        if (want != mhz) {
+            mhz = want;
+            if (!sdr_hw_tune((unsigned)mhz)) { s_video_mhz = 0; break; }
+            gmax = sdr_hw_gain_max();
+            if (gmax <= 0 || gmax > FPV_GAIN_MAX) gmax = FPV_GAIN_MAX;
+            if (gain > gmax) gain = gmax;
+            sdr_hw_gain(gain);
+            vid_reset(s_vid);
+        }
+        if ((++n & 15) == 0) vTaskDelay(1);  /* let the idle task run */
+        int64_t at = (vid_next(s_vid, esp_timer_get_time() * 10, 5000) + 9) / 10;
+        while (at - esp_timer_get_time() > 2500) vTaskDelay(1);
+        const uint32_t *iq;
+        int64_t start;
+        if (!sdr_hw_capture_at(at, VID_IQ_SAMPLES, &iq, &start)) {
+            s_rx_errors++;
+            vTaskDelay(1);
+            continue;
+        }
+        vid_feed(s_vid, start * 10, iq, VID_IQ_SAMPLES);
+        if ((n & 7) == 0) {                  /* the level only has to be somewhere sensible */
+            int g = gain;
+            if (s_vid->level > FPV_VIDEO_LEVEL_HI || s_vid->clip_permille > 100) g -= 2;
+            else if (s_vid->level < FPV_VIDEO_LEVEL_LO) g += 2;
+            g = g < 0 ? 0 : g > gmax ? gmax : g;
+            if (g != gain) { gain = g; sdr_hw_gain(g); }
+        }
+    }
+}
+
 static void receiver_loop() {
     sdr_hw_bandwidth(0);                    /* widest analog filter */
     uint32_t gen = 0;
@@ -689,6 +767,11 @@ static void receiver_loop() {
             was_raw = true;                    /* then retune and set the gain again */
             continue;
         }
+        if (s_video_mhz) {                     /* the LCD's video page */
+            run_video(plan);
+            was_raw = true;
+            continue;
+        }
         if (was_raw) {                         /* take it back: our filter and gain */
             was_raw = false;
             sdr_hw_bandwidth(0);
@@ -706,25 +789,13 @@ static void receiver_loop() {
         }
 
         /* battery, between sweeps (the ADC never runs during a capture) */
-        static int64_t t_bat;
-        static int low_reads;
-        int64_t now = esp_timer_get_time();
-        if (now - t_bat >= (int64_t)FPV_BAT_CHECK_MS * 1000) {
-            t_bat = now;
-            int mv = bat_read_mv();
-            s_bat_mv = mv;
-            low_reads = battery_low(mv, FPV_BAT_CUTOFF_MV) ? low_reads + 1 : 0;
-            if (low_reads >= FPV_BAT_LOW_READS) {
-                s_shutdown = true;                   /* the UI powers off */
-                for (;;) vTaskDelay(portMAX_DELAY);
-            }
-        }
+        check_battery();
 
         sweep_clear(s_work, plan.nbins);
         bool aborted = false;
         unsigned clip_max = 0;
         for (int h = 0; h < plan.nhops; h++) {
-            if (__atomic_load_n(&s_req.gen, __ATOMIC_RELAXED) != gen || s_scan_req) { aborted = true; break; }   /* mode changed / Wi-Fi scan */
+            if (__atomic_load_n(&s_req.gen, __ATOMIC_RELAXED) != gen || s_scan_req || s_video_mhz) { aborted = true; break; }   /* mode changed / Wi-Fi scan */
             if (link_service(plan, gain)) { aborted = true; was_raw = true; break; }            /* PC took the radio */
             const uint32_t *iq = nullptr;
             if (!sdr_hw_tune((unsigned)plan.lo_mhz[h]) || !sdr_hw_capture(FPV_SAMPLES, &iq)) {
@@ -963,6 +1034,39 @@ static ModesView modes_view() {
     return mv;
 }
 
+/* -------------------------------------------------------------- video page */
+static bool video_alloc();                   /* below, with the other buffers */
+
+static VideoView video_view(int mhz, bool hold, float rate) {
+    VideoView w{};
+    Lineup l = group_lineup(s_set.mode);
+    int best = 4;                            /* named when within 3 MHz */
+    for (int i = 0; i < l.n; i++) {
+        int d = l.ch[i].freq_mhz > mhz ? l.ch[i].freq_mhz - mhz : mhz - l.ch[i].freq_mhz;
+        if (d < best) { best = d; memcpy(w.name, l.ch[i].name, sizeof(w.name)); }
+    }
+    w.mhz = mhz;
+    w.sync = (int)s_vid->state;
+    w.pal = s_vid->pal;
+    w.inverted = s_vid->inverted;
+    w.hold = hold;
+    w.pictures_per_s = rate;
+    w.clip_permille = s_vid->clip_permille;
+    return w;
+}
+
+/* The group's next channel up from mhz, around to the lowest. */
+static int video_next_channel(int mhz) {
+    Lineup l = group_lineup(s_set.mode);
+    int up = 0, low = 0;
+    for (int i = 0; i < l.n; i++) {
+        int f = l.ch[i].freq_mhz;
+        if (!low || f < low) low = f;
+        if (f > mhz + 3 && (!up || f < up)) up = f;
+    }
+    return up ? up : low;
+}
+
 static void clear_all() {
     reset_measurement();
     flash_message("cleared");
@@ -1184,8 +1288,9 @@ static void ui_task(void *) {
     bool touching = false, long_done = false;
     int64_t touch_t0 = 0, t_repeat = 0;
     Hit touch_hit = HIT_NONE;
+    int video_x = 0, video_y = 0;         /* where the press on the main screen began */
     /* what is on the LCD: the monitor, or a full-screen page over it */
-    enum Page { PG_MAIN, PG_SETUP, PG_MODES, PG_WIFI } page = PG_MAIN;
+    enum Page { PG_MAIN, PG_SETUP, PG_MODES, PG_WIFI, PG_VIDEO } page = PG_MAIN;
     uint32_t wifi_drawn = 0;              /* s_scan_ver on the screen */
     auto draw_wifi_page = [&]() {
         xSemaphoreTake(s_lock, portMAX_DELAY);
@@ -1207,8 +1312,30 @@ static void ui_task(void *) {
         t_spec = t_ro = t_hdr = now;
         s_st.wf_dirty = false;
     };
+    VideoHit video_touch = VH_NONE;
+    bool video_hold = false;
+    float video_rate = 0;
+    unsigned video_seen = 0;
+    int video_row = 0;
+    int64_t t_vstat = 0, t_vpic = 0;
+    auto open_video = [&](int mhz, int64_t now) {
+        if (!video_alloc()) {
+            flash_message("no memory for video");
+            return;
+        }
+        page = PG_VIDEO;
+        video_hold = false;
+        video_rate = 0;
+        video_seen = 0;
+        video_row = 0;
+        t_vstat = t_vpic = now;
+        s_video_mhz = mhz;                   /* the receiver starts */
+        s_lcd.fillScreen(TFT_BLACK);
+        s_ui.draw_video(video_view(mhz, false, 0));
+    };
     auto back_to_main = [&](int64_t now) {
         page = PG_MAIN;
+        s_video_mhz = 0;                     /* the receiver goes back to sweeping */
         s_lcd.fillScreen(TFT_BLACK);
         s_ui.draw_axis(s_view);
         draw_all_now(now);
@@ -1238,6 +1365,7 @@ static void ui_task(void *) {
         if (s_nolcd != lcd_off) {
             lcd_off = s_nolcd;
             if (lcd_off) {
+                s_video_mhz = 0;
                 s_lcd.fillScreen(TFT_BLACK);
                 backlight(false);
                 s_lcd.sleep();
@@ -1311,7 +1439,71 @@ static void ui_task(void *) {
             xSemaphoreGive(s_lock);
             draw_wifi_page();
         }
-        if (page == PG_SETUP) {
+        if (s_open_video >= 0) {                     /* FPV VIDEO */
+            int mhz = s_open_video;
+            s_open_video = -1;
+            if (page == PG_WIFI) s_scan_cancel = true;
+            if (mhz) open_video(mhz, now);
+            else if (page == PG_VIDEO) back_to_main(now);
+        }
+        if (page == PG_VIDEO) {
+            int mhz = s_video_mhz;
+            VideoHit h = VH_NONE;
+            if (t && !touching) {
+                touching = true;
+                touch_t0 = t_repeat = now;
+                h = video_touch = video_hit((int)tx, (int)ty);
+                touch_hit = HIT_NONE;
+            } else if (t && (video_touch == VH_UP || video_touch == VH_DOWN) && now - touch_t0 > 500000 &&
+                       now - t_repeat > 150000) {
+                t_repeat = now;
+                h = video_touch;
+            } else if (!t && touching) {
+                touching = false;
+            }
+            if (h == VH_CLOSE || !mhz) {         /* !mhz: the PC took the radio */
+                back_to_main(now);
+                continue;
+            }
+            int to = h == VH_UP ? mhz + 1 : h == VH_DOWN ? mhz - 1 : h == VH_CHANNEL ? video_next_channel(mhz) : mhz;
+            if (to < FPV_VIDEO_MIN_MHZ) to = FPV_VIDEO_MIN_MHZ;
+            if (to > FPV_VIDEO_MAX_MHZ) to = FPV_VIDEO_MAX_MHZ;
+            if (to != mhz) {
+                s_video_mhz = to;
+                video_rate = 0;
+                video_seen = 0;
+                t_vpic = now;
+            }
+            if (h == VH_HOLD) {
+                video_hold = !video_hold;
+                s_ui.draw_video(video_view(to, video_hold, video_rate));
+            }
+            unsigned pics = s_vid->pictures;
+            if (pics < video_seen) { video_seen = pics; t_vpic = now; }
+            if (pics > video_seen && now - t_vpic >= 1000000) {
+                video_rate = (float)(pics - video_seen) * 1e6f / (float)(now - t_vpic);
+                video_seen = pics;
+                t_vpic = now;
+            }
+            if (to != mhz || now - t_vstat >= 500000) {
+                t_vstat = now;
+                s_ui.draw_video_status(video_view(to, video_hold, video_rate));
+            }
+            /* the new rows, a few at a time: drawing takes the CPU from the receiver */
+            if (!video_hold) {
+                int budget = 20;
+                s_lcd.startWrite();
+                for (int k = 0; k < VID_H && budget; k++) {
+                    int y = video_row;
+                    video_row = (video_row + 1) % VID_H;
+                    if (!s_vid->dirty[y]) continue;
+                    s_vid->dirty[y] = 0;
+                    s_ui.draw_video_row(s_vid->pic + y * VID_W, y);
+                    budget--;
+                }
+                s_lcd.endWrite();
+            }
+        } else if (page == PG_SETUP) {
             /* setup screen: act on press, repeat steppers while held */
             bool close = false;
             if (t && !touching) {
@@ -1371,6 +1563,8 @@ static void ui_task(void *) {
             long_done = false;
             touch_t0 = now;
             touch_hit = hit_test(s_view, (int)tx, (int)ty);
+            video_x = (int)tx;
+            video_y = (int)ty;
             if (touch_hit == HIT_SETUP) {
                 page = PG_SETUP;
                 s_edit = s_set;
@@ -1388,6 +1582,12 @@ static void ui_task(void *) {
             draw_all_now(now);
         } else if (!t && touching) {
             touching = false;
+            /* a short tap on the spectrum: the picture of what is there */
+            if (touch_hit == HIT_PLOT && !long_done) {
+                int mhz = spectrum_mhz(s_view, video_x, video_y);
+                if (mhz >= FPV_VIDEO_MIN_MHZ && mhz <= FPV_VIDEO_MAX_MHZ) open_video(mhz, now);
+            }
+            touch_hit = HIT_NONE;
         }
 
         bool spec_due = false;
@@ -1427,6 +1627,27 @@ static void *big_alloc(size_t bytes, bool internal = false) {
     if (!internal && s_have_psram) p = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!p) p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     return p;
+}
+
+/* The video page's buffers, the first time it opens. The demodulator writes
+ * into s_work: the sweep starts over afterwards. */
+static bool video_alloc() {
+    static_assert(sizeof(float) * SWEEP_MAX_BINS >= sizeof(int16_t) * VID_BB, "s_work holds the demodulated capture");
+    if (s_vid) return true;
+    vid_t *v = (vid_t *)big_alloc(sizeof(vid_t), true);
+    uint16_t *lut = (uint16_t *)big_alloc(sizeof(uint16_t) * VID_PHASE_LUT, true);
+    uint8_t *dirty = (uint8_t *)big_alloc(VID_H, true);
+    uint8_t *pic = s_have_psram ? (uint8_t *)big_alloc(VID_W * VID_H) : nullptr;
+    if (!v || !lut || !dirty || !pic) {
+        heap_caps_free(v);
+        heap_caps_free(lut);
+        heap_caps_free(dirty);
+        heap_caps_free(pic);
+        return false;
+    }
+    vid_init(v, lut, (int16_t *)s_work, pic, dirty);
+    s_vid = v;
+    return true;
 }
 
 static void halt(const char *what) {

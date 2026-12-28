@@ -996,4 +996,82 @@ void Renderer::draw_wifi(const WifiView &w) {
     d.endWrite();
 }
 
+/* ------------------------------------------------------------- video page */
+constexpr int VB_X0 = VP_X + VP_W + 4, VB_N = 5, VB_H = SCR_H / VB_N;
+
+VideoHit video_hit(int x, int y) {
+    if (x < VB_X0 - SX(4)) return VH_NONE;
+    int i = y / VB_H;
+    return (VideoHit)(VH_CLOSE + (i < 0 ? 0 : i > VB_N - 1 ? VB_N - 1 : i));
+}
+
+int spectrum_mhz(const UiView &v, int x, int y) {
+    if (y < SPEC_Y || y >= AXIS_Y + AXIS_H || v.plan.nbins <= 0) return 0;
+    const float f = (float)v.plan.start_mhz + ((float)x + 0.5f) / SCR_W * (float)v.plan.nbins / DSP_BINS_PER_MHZ;
+    const UiChannel *near = nullptr;
+    float best = FPV_VIDEO_SNAP_MHZ;
+    for (int i = 0; i < v.nch; i++) {
+        float d = fabsf(f - (float)v.ch[i].nominal_mhz);
+        if (d <= best) { best = d; near = &v.ch[i]; }
+    }
+    if (!near) return (int)(f + 0.5f);
+    /* a channel: where its signal was measured, else the nominal centre */
+    if (near->m.present && near->smoothed == near->smoothed) return (int)(near->smoothed + 0.5f);
+    return near->nominal_mhz;
+}
+
+void Renderer::draw_video(const VideoView &w) {
+    lgfx::LovyanGFX &d = *dst_;
+    static const char *const TEXT[VB_N] = {"CLOSE", "+1", "-1", "CH >", "HOLD"};
+    d.startWrite();
+    d.setTextDatum(textdatum_t::middle_center);
+    for (int i = 0; i < VB_N; i++) {
+        bool on = i == VB_N - 1 && w.hold;
+        d.fillRoundRect(VB_X0, i * VB_H + 2, SCR_W - VB_X0, VB_H - 4, 5, rgb(UI_RGB[on ? C_BTN_ON : C_BTN]));
+        d.setFont(i == 1 || i == 2 ? F_L : F_M);
+        d.setTextColor(rgb(UI_RGB[on ? C_BG : C_TEXT]));
+        d.drawString(TEXT[i], (VB_X0 + SCR_W) / 2, i * VB_H + VB_H / 2);
+    }
+    d.endWrite();
+    draw_video_status(w);
+}
+
+void Renderer::draw_video_status(const VideoView &w) {
+    lgfx::LovyanGFX &d = *dst_;
+    const uint16_t bg = rgb(UI_RGB[C_BG]);
+    char b[48];
+    d.startWrite();
+    d.setFont(F_M);
+    d.setTextDatum(textdatum_t::middle_left);
+    d.setTextColor(rgb(UI_RGB[C_TEXT]), bg);
+    snprintf(b, sizeof(b), " %s%s%d MHz", w.name, w.name[0] ? "  " : "", w.mhz);
+    d.setTextPadding(SX(130));
+    d.drawString(b, 0, VP_Y / 2);
+    d.setFont(F_S);
+    d.setTextDatum(textdatum_t::middle_right);
+    if (w.clip_permille >= 200) {
+        snprintf(b, sizeof(b), "SAT ");
+        d.setTextColor(rgb(UI_RGB[C_ERR]), bg);
+    } else if (w.sync == 2) {
+        snprintf(b, sizeof(b), "%s%s  %.1f pic/s ", w.pal ? "PAL" : "NTSC", w.inverted ? " inv" : "", w.pictures_per_s);
+        d.setTextColor(rgb(0x45d97a), bg);
+    } else {
+        snprintf(b, sizeof(b), "%s ", w.sync ? "syncing..." : "NO SYNC");
+        d.setTextColor(rgb(UI_RGB[C_DEV_WARN]), bg);
+    }
+    d.setTextPadding(VP_W - SX(130));
+    d.drawString(b, VP_W, VP_Y / 2);
+    d.setTextPadding(0);
+    d.endWrite();
+}
+
+/* One of the 240 rows; every 4th covers two lines of the LCD. */
+void Renderer::draw_video_row(const uint8_t *grey, int row) {
+    lgfx::rgb565_t px[VP_W];
+    for (int x = 0; x < VP_W; x++) px[x] = lgfx::rgb565_t(grey[x], grey[x], grey[x]);
+    const int y = VP_Y + row + row / 4;
+    dst_->pushImage(VP_X, y, VP_W, 1, px);
+    if (row % 4 == 3) dst_->pushImage(VP_X, y + 1, VP_W, 1, px);
+}
+
 }  // namespace fpv

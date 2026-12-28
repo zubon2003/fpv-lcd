@@ -17,6 +17,9 @@ int sdr_hw_gain_max(void);
 /* One 80 MS/s snapshot of n IQ10 words (I bits 0..9, Q bits 10..19). The
  * pointer stays valid until the next capture. */
 bool sdr_hw_capture(unsigned n, const uint32_t **iq);
+/* The same at 40 MS/s, triggered at esp_timer time at_us (busy-waits with the
+ * scheduler stopped: call it at most ~2 ms ahead). *start_us = when it was. */
+bool sdr_hw_capture_at(int64_t at_us, unsigned n, const uint32_t **iq, int64_t *start_us);
 
 /* Receive only: tune the Wi-Fi driver (null mode, promiscuous, never
  * transmits) to a Wi-Fi channel with the hardware AGC and hand every frame

@@ -152,6 +152,11 @@ extern unsigned phy_chip_i2c_readReg(unsigned,unsigned,unsigned);
 extern void phy_i2c_writeReg(unsigned,unsigned,unsigned,unsigned);
 static bool probe_capture;
 #endif
+#if FPV_LCD_MONITOR
+/* sdr_hw_capture_at: trigger at this esp_timer time (0 = at once), without a
+ * task switch between the time stamp and the end of the capture. */
+static int64_t timed_target,timed_start;
+#endif
 static bool acquire_iq(unsigned n,unsigned divider,unsigned *capture_us) {
     prepare_rx();
     
@@ -165,6 +170,12 @@ static bool acquire_iq(unsigned n,unsigned divider,unsigned *capture_us) {
     if(probe_adc<2)phy_adc_rate_set(probe_adc);
 #endif
     bool done=true;
+#if FPV_LCD_MONITOR
+    if(timed_target) {
+        vTaskSuspendAll();
+        while(esp_timer_get_time()<timed_target){}
+    }
+#endif
     int64_t start=esp_timer_get_time();
     /* Vendor selector 0 maps to raw source 15 and pulses the software trigger.
      * In particular, do NOT set CTRL bit 17 as in the C61 continuous backend:
@@ -188,6 +199,9 @@ static bool acquire_iq(unsigned n,unsigned divider,unsigned *capture_us) {
     done=stock_capture(n,divider);
 #endif
     uint32_t elapsed=(uint32_t)(esp_timer_get_time()-start);
+#if FPV_LCD_MONITOR
+    if(timed_target){timed_start=start;(void)xTaskResumeAll();}
+#endif
 #if defined(SAMPLE_RATE_PROBE) && CONFIG_IDF_TARGET_ESP32C5
     if(probe_adc<2){phy_i2c_writeReg(0x66,0,4,adc_saved);REG_WRITE(0x600a0448,adc_digital_saved);}
 #endif
@@ -304,6 +318,18 @@ bool sdr_hw_capture(unsigned n, const uint32_t **iq) {
     if(n>IQ_WORDS)n=IQ_WORDS;
     if(!acquire_iq(n,0,&us))return false;   /* rate code 0 = 80 MS/s */
     *iq=IQ_BUFFER;
+    return true;
+}
+bool sdr_hw_capture_at(int64_t at_us, unsigned n, const uint32_t **iq, int64_t *start_us) {
+    unsigned us;
+    if(n<256)n=256;
+    if(n>IQ_WORDS)n=IQ_WORDS;
+    prepare_rx();                           /* never with the scheduler stopped */
+    timed_target=at_us>0?at_us:1;
+    bool ok=acquire_iq(n,1,&us);            /* rate code 1 = 40 MS/s */
+    timed_target=0;
+    if(!ok)return false;
+    *iq=IQ_BUFFER;*start_us=timed_start;
     return true;
 }
 #endif
