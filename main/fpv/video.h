@@ -64,6 +64,8 @@ void vid_search(vid_t *v);
 /* How far the signal's centre is from the tuned frequency, whole MHz; only
  * after a complete picture (0 before). */
 int vid_offset_mhz(const vid_t *v);
+/* The gain-table index for the next captures, from the level of the last one. */
+int vid_gain(const vid_t *v, int gain, int gain_max);
 /* When to trigger the next capture (>= now + lead). */
 int64_t vid_next(vid_t *v, int64_t now, int lead);
 /* One capture (IQ10 words, 40 MS/s) triggered at t. */

@@ -156,6 +156,7 @@ struct VideoView {
     bool autoscan;             /* AUTO is on */
     int scan;                  /* auto scan at work: SCAN_SWEEPING or the MHz being checked; 0 no */
     float pictures_per_s;
+    int gain;                  /* automatic, not SETUP's */
     int clip_permille;
 };
 enum VideoHit : uint8_t { VH_NONE = 0, VH_CLOSE, VH_UP, VH_DOWN, VH_CHANNEL, VH_AUTO, VH_HOLD };

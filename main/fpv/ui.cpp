@@ -1070,7 +1070,7 @@ void Renderer::draw_video_status(const VideoView &w) {
         snprintf(b, sizeof(b), "SAT ");
         d.setTextColor(rgb(UI_RGB[C_ERR]), bg);
     } else if (w.sync == 2) {
-        snprintf(b, sizeof(b), "%s%s  %.1f pic/s ", w.pal ? "PAL" : "NTSC", w.inverted ? " inv" : "", w.pictures_per_s);
+        snprintf(b, sizeof(b), "G%d %s%s %.1f pic/s ", w.gain, w.pal ? "PAL" : "NTSC", w.inverted ? " inv" : "", w.pictures_per_s);
         d.setTextColor(rgb(0x45d97a), bg);
     } else {
         snprintf(b, sizeof(b), "%s ", w.sync ? "syncing..." : "NO SYNC");

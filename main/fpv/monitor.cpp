@@ -279,6 +279,7 @@ static volatile int s_open_wifi = -1;       /* FPV WIFICHECK: group to open */  
 static volatile int s_video_mhz;
 static volatile int s_open_video = -1;      /* FPV VIDEO: MHz to open, 0 = close */
 static volatile int s_video_scan;           /* auto scan: SCAN_SWEEPING, the MHz being checked, 0 no */
+static volatile int s_video_gain;           /* the video page's own gain */
 static volatile bool s_video_hold;          /* the picture is frozen: no scan either */
 static vid_t *s_vid;                        /* allocated the first time */
 static volatile bool s_shutdown;            /* receiver -> UI: battery low */
@@ -715,6 +716,7 @@ struct VideoRx {
     int mhz, gain, gmax;                     /* mhz 0: not tuned for video */
     int asked;                               /* s_video_mhz when the scan began */
     unsigned n;
+    unsigned scans;                          /* in a row without a picture */
 };
 
 static void video_tune(VideoRx &r, int mhz) {
@@ -722,8 +724,8 @@ static void video_tune(VideoRx &r, int mhz) {
     r.mhz = sdr_hw_tune((unsigned)mhz) ? mhz : 0;
     r.gmax = sdr_hw_gain_max();
     if (r.gmax <= 0 || r.gmax > FPV_GAIN_MAX) r.gmax = FPV_GAIN_MAX;
-    r.gain = s_set.gain < 0 ? FPV_DEFAULT_GAIN : s_set.gain;
-    if (r.gain > r.gmax) r.gain = r.gmax;
+    r.gain = FPV_VIDEO_GAIN > r.gmax ? r.gmax : FPV_VIDEO_GAIN;
+    s_video_gain = r.gain;
     sdr_hw_gain(r.gain);
 }
 
@@ -740,13 +742,10 @@ static void video_step(VideoRx &r) {
         return;
     }
     vid_feed(s_vid, start * 10, iq, VID_IQ_SAMPLES);
-    /* the level only has to be somewhere sensible; get there fast at first */
+    /* often until there is a picture, then now and then */
     if (r.n & (s_vid->state == VID_LOCKED ? 7 : 3)) return;
-    int g = r.gain;
-    if (s_vid->level > FPV_VIDEO_LEVEL_HI || s_vid->clip_permille > 100) g -= 2;
-    else if (s_vid->level < FPV_VIDEO_LEVEL_LO) g += s_vid->level < FPV_VIDEO_LEVEL_LO / 4 ? 6 : 2;
-    g = g < 0 ? 0 : g > r.gmax ? r.gmax : g;
-    if (g != r.gain) { r.gain = g; sdr_hw_gain(g); }
+    int g = vid_gain(s_vid, r.gain, r.gmax);
+    if (g != r.gain) { s_video_gain = r.gain = g; sdr_hw_gain(g); }
 }
 
 /* Between captures; false: the PC took the radio. */
@@ -788,12 +787,13 @@ static bool video_scan(VideoRx &r) {
     r.mhz = 0;                               /* tune again afterwards */
     vid_reset(s_vid);                        /* black: what was there is gone */
     sdr_hw_bandwidth(0);
-    r.gain = s_set.gain < 0 ? FPV_DEFAULT_GAIN : s_set.gain;
+    r.gain = r.scans++ & 1 ? FPV_SCAN_GAIN_HI : FPV_SCAN_GAIN;
     if (r.gmax > 0 && r.gain > r.gmax) r.gain = r.gmax;
     sdr_hw_gain(r.gain);
     int found = scan_run(&SCAN_OPS, &r, s_vid, s_work, s_psd, s_scratch);
     s_video_scan = 0;
     if (found <= 0) return false;
+    r.scans = 0;
     /* unless the page was closed or moved in the meantime */
     int asked = r.asked;
     if (!__atomic_compare_exchange_n(&s_video_mhz, &asked, found, false, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
@@ -1146,6 +1146,7 @@ static VideoView video_view(int mhz, bool hold, float rate) {
     w.inverted = s_vid->inverted;
     w.hold = hold;
     w.pictures_per_s = rate;
+    w.gain = s_video_gain;
     w.clip_permille = s_vid->clip_permille;
     return w;
 }

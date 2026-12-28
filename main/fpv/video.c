@@ -1,4 +1,5 @@
 #include "video.h"
+#include "fpv_config.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -96,6 +97,16 @@ static void demod(vid_t *v, const uint32_t *iq, int nbb) {
     }
 #undef STEP
     out[0] = out[1];                    /* no sample before the first one */
+}
+
+/* FM: the level only has to be somewhere sensible, so the band is wide (9 dB)
+ * and nothing moves inside it. Far out of it, bigger steps. */
+int vid_gain(const vid_t *v, int gain, int gain_max) {
+    if (v->clip_permille > 500) gain -= 6;
+    else if (v->clip_permille > 100 || v->level > FPV_VIDEO_LEVEL_HI) gain -= 2;
+    else if (v->level < FPV_VIDEO_LEVEL_LO / 4) gain += 6;
+    else if (v->level < FPV_VIDEO_LEVEL_LO) gain += 2;
+    return gain < 0 ? 0 : gain > gain_max ? gain_max : gain;
 }
 
 /* ------------------------------------------------------------------- sync */

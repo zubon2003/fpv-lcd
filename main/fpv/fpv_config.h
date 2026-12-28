@@ -93,12 +93,16 @@
 #define FPV_VIDEO_MIN_MHZ 5000
 #define FPV_VIDEO_MAX_MHZ 6000
 #define FPV_VIDEO_SNAP_MHZ 9    /* a tap this close to a channel means that channel */
-#define FPV_VIDEO_LEVEL_LO 50   /* mean |I|, |Q| kept between these by the gain */
+/* Its gain is automatic and its own: SETUP's GAIN is the spectrum's alone. */
+#define FPV_VIDEO_GAIN 25       /* where it starts on a new frequency */
+#define FPV_VIDEO_LEVEL_LO 90   /* mean |I|, |Q| kept between these */
 #define FPV_VIDEO_LEVEL_HI 260
 
 /* Its auto scan (scan.h): bands A, B, E, F, R. */
 #define FPV_SCAN_LO_MHZ 5635
 #define FPV_SCAN_HI_MHZ 5955
+#define FPV_SCAN_GAIN 25        /* the sweep's gain ... */
+#define FPV_SCAN_GAIN_HI 40     /* ... every other time, for weak ones, while nothing is found */
 #define FPV_SCAN_LOST_MS 1500   /* no picture for this long starts it */
 #define FPV_SCAN_SNR_DB 10      /* peak above the floor worth a listen */
 #define FPV_SCAN_APART_MHZ 12   /* closer than this: the same signal */
