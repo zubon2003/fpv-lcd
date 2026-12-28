@@ -1,0 +1,22 @@
+name: Experimental web flasher (starts the Pages build on main)
+
+# The experimental page is web/experimental of this branch. Only main may
+# deploy to github-pages, so a change here runs main's pages.yml, which takes
+# this branch's web/experimental into the site at experimental/.
+on:
+  push:
+    branches: [lcd-video]
+    paths: ["web/experimental/**", ".github/workflows/experimental-page.yml"]
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run pages.yml on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"
