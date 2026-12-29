@@ -244,6 +244,23 @@ function findSplashPartition(table) {
   return null;
 }
 
+/* The partition table of every firmware with a splash partition (partitions.csv):
+   its MD5 is checked first, as reading flash (readFlash) fails on macOS
+   ("Serial data stream stopped"); only another table is read. */
+const KNOWN_TABLE_MD5 = "8ab6f4f9f705cc48d69ae1ae71280d29";   // 0x8000..0x8c00
+const KNOWN_SPLASH = { offset: 0x410000, size: 0x50000 };
+
+async function splashPartition(loader) {
+  try {
+    const md5 = String(await loader.flashMd5sum(0x8000, 0xc00)).toLowerCase();
+    if (md5 === KNOWN_TABLE_MD5) return KNOWN_SPLASH;
+    log(`partition table md5 ${md5}: reading it`);
+  } catch (e) {
+    log(`md5 failed (${e && e.message || e}): reading the partition table`);
+  }
+  return findSplashPartition(await loader.readFlash(0x8000, 0xc00));
+}
+
 async function withDevice(job) {
   if (busy) return;
   if (!("serial" in navigator)) { setStatus("このブラウザは USB 書き込み（Web Serial）に対応していません。パソコンの Chrome か Edge で開いてください。", "err"); return; }
@@ -259,7 +276,7 @@ async function withDevice(job) {
     const chip = await loader.main();
     log(`chip: ${chip}`);
     if (!/ESP32-C5/i.test(chip)) throw new Error(`ESP32-C5 ではありません（${chip}）`);
-    const part = findSplashPartition(await loader.readFlash(0x8000, 0xc00));
+    const part = await splashPartition(loader);
     if (!part) throw new Error("起動画面の領域がありません。先にファーム書き込みページで新しいファームを書き込んでください。");
     log(`splash partition: 0x${part.offset.toString(16)} (${part.size} bytes)`);
     await job(loader, part);
