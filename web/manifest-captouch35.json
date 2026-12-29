@@ -1,6 +1,6 @@
 {
   "name": "FPV band monitor (XIAO ESP32-C5, 3.5\" Capacitive Touch LCD)",
-  "version": "34f76c6",
+  "version": "3b9989a",
   "new_install_prompt_erase": true,
   "builds": [
     {
