@@ -1088,6 +1088,18 @@ static bool apply_pc_commands() {
     return any;
 }
 
+#ifdef SPLASH_FULL
+/* The built-in splash is a whole screen (make_logo.py --full): RGB565 in flash,
+   copied a row at a time (the SPI may not read flash directly). */
+template <typename D> static void draw_builtin_splash(D &d) {
+    lgfx::rgb565_t row[SCR_W];   /* 960 B of the ui stack */
+    const uint16_t *p = SPLASH_FULL_PX;
+    for (int y = 0; y < SCR_H; y++) {
+        for (int x = 0; x < SCR_W; x++) row[x] = lgfx::rgb565_t(*p++);
+        d.pushImage(0, y, SCR_W, 1, row);
+    }
+}
+#else
 /* The splash logos (8-bit indexed, a palette each, see logo/make_logo.py), a row at a time. */
 template <typename D> static void draw_logos(D &d, int y0) {
     lgfx::rgb565_t pal[256], row[SCR_W];   /* 1.5 KB of the 8 KB ui stack; .bss has no room */
@@ -1101,6 +1113,16 @@ template <typename D> static void draw_logos(D &d, int y0) {
         }
     }
 }
+
+template <typename D> static void draw_builtin_splash(D &d) {
+    const int logo_y = (SCR_H - LOGO_H - 24) / 2, text_y = logo_y + LOGO_H + 24;
+    draw_logos(d, logo_y);
+    d.setFont(&fonts::Font2);
+    d.setTextColor(TFT_WHITE, TFT_BLACK);
+    d.setTextDatum(textdatum_t::middle_center);
+    d.drawString("FPV band monitor  ESP32-C5", SCR_W / 2, text_y);
+}
+#endif
 
 /* A splash written from the web page (web/splash.html) into the "splash" partition:
    a 32-byte header (little-endian), then SCR_W x SCR_H RGB565, big-endian, row by row.
@@ -1155,15 +1177,8 @@ static void ui_task(void *) {
     s_lcd.setRotation(lcd_rotation());
     s_lcd.fillScreen(TFT_BLACK);
 
-    /* Splash: the one written from the web page, else the built-in logos */
-    if (!draw_custom_splash(s_lcd)) {
-        const int logo_y = (SCR_H - LOGO_H - 24) / 2, text_y = logo_y + LOGO_H + 24;
-        draw_logos(s_lcd, logo_y);
-        s_lcd.setFont(&fonts::Font2);
-        s_lcd.setTextColor(TFT_WHITE, TFT_BLACK);
-        s_lcd.setTextDatum(textdatum_t::middle_center);
-        s_lcd.drawString("FPV band monitor  ESP32-C5", SCR_W / 2, text_y);
-    }
+    /* Splash: the one written from the web page, else the built-in one (logo.h) */
+    if (!draw_custom_splash(s_lcd)) draw_builtin_splash(s_lcd);
     forget_touch_cal();
     vTaskDelay(pdMS_TO_TICKS(1500));
 
