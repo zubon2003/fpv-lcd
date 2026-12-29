@@ -74,7 +74,7 @@ if(fpv_lcd)
     # The monitor never runs the USB SPEC protocol; dropping its 26 KB of
     # static buffers keeps .bss below the modem's capture bank.
     list(REMOVE_ITEM sources "common/spectrum.c")
-    list(APPEND sources "fpv/channels.c" "fpv/dsp.c" "fpv/analysis.c" "fpv/ui.cpp" "fpv/monitor.cpp" "fpv/battery.c" "fpv/link.c")
+    list(APPEND sources "fpv/channels.c" "fpv/dsp.c" "fpv/analysis.c" "fpv/ui.cpp" "fpv/monitor.cpp" "fpv/battery.c" "fpv/link.c" "fpv/video.c" "fpv/scan.c")
     list(APPEND dependencies LovyanGFX nvs_flash esp_driver_spi esp_adc esp_partition)
     list(APPEND fpv_includes "." "fpv")
 endif()
@@ -85,6 +85,9 @@ idf_component_register(SRCS "${receiver}" ${sources}
     REQUIRES ${dependencies})
 if(fpv_lcd)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE FPV_LCD_MONITOR=1)
+    # the PHY library prints during a timed capture, with the scheduler
+    # stopped: the log lock asserts there (receiver.c holds those lines)
+    target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=phy_printf")
     idf_build_get_property(fpv_calprobe FPV_CALPROBE)
     if(fpv_calprobe)
         target_compile_definitions(${COMPONENT_LIB} PRIVATE FPV_CALPROBE=1)

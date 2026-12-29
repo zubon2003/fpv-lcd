@@ -1,6 +1,7 @@
 #include "channels.h"
 #include <ctype.h>
 #include <stdio.h>
+#include <string.h>
 
 const char FPV_BAND_LETTERS[FPV_NUM_BANDS] = {'A', 'B', 'E', 'F', 'R', 'L'};
 
@@ -24,6 +25,31 @@ fpv_channel_t fpv_channel(int band, int number) {
     snprintf(c.name, sizeof(c.name), "%c%d", FPV_BAND_LETTERS[band], number);
     c.freq_mhz = fpv_band_freq(band, number);
     return c;
+}
+
+void fpv_channel_label(int mhz, char *out, int n) {
+    int best = 7, second = 7;
+    char a[3] = "", b[3] = "";
+    for (int band = 0; band < FPV_NUM_BANDS; band++) {
+        if (FPV_BAND_LETTERS[band] == 'L') continue;
+        for (int k = 0; k < FPV_CH_PER_BAND; k++) {
+            int d = BANDS[band][k] - mhz;
+            if (d < 0) d = -d;
+            if (d >= second) continue;
+            char c[3] = {FPV_BAND_LETTERS[band], (char)('1' + k), 0};
+            if (d < best) {
+                second = best;
+                memcpy(b, a, sizeof(b));
+                best = d;
+                memcpy(a, c, sizeof(a));
+            } else {
+                second = d;
+                memcpy(b, c, sizeof(b));
+            }
+        }
+    }
+    if (b[0] && second - best <= 1) snprintf(out, (size_t)n, "%s/%s", a, b);
+    else snprintf(out, (size_t)n, "%s", a);
 }
 
 int fpv_channel_parse(const char *name, fpv_channel_t *out) {

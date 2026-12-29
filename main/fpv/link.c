@@ -61,7 +61,16 @@ fpv_cmd_kind_t fpv_parse(const char *line, const char *const *single, int nsingl
     if (!strcmp(w, "NOLCD")) return c->kind = FC_NOLCD;
     if (!strcmp(w, "LCD")) return c->kind = FC_LCD;
     if (!strcmp(w, "TOUCH?")) return c->kind = FC_TOUCHLOG;
+    if (!strcmp(w, "VIDEO?")) return c->kind = FC_VIDEOSTATE;
     p = word(p, a, sizeof(a));
+    if (!strcmp(w, "VIDEO")) {
+        fpv_channel_t ch;
+        if (!strcmp(a, "OFF")) c->ival = 0;
+        else if (!fpv_channel_parse(a, &ch) && ch.freq_mhz >= FPV_VIDEO_MIN_MHZ && ch.freq_mhz <= FPV_VIDEO_MAX_MHZ)
+            c->ival = ch.freq_mhz;
+        else return bad(c, "VIDEO <5000..6000 or a channel>|OFF");
+        return c->kind = FC_VIDEO;
+    }
     if (!strcmp(w, "WIFICHECK")) {
         if (!strcmp(a, "4CH")) c->ival = 0;           /* values of ui.hpp's Mode */
         else if (!strcmp(a, "3CH")) c->ival = 1;
@@ -78,6 +87,23 @@ fpv_cmd_kind_t fpv_parse(const char *line, const char *const *single, int nsingl
             (m[0] && (!to_int(m, &c->ms) || c->ms < 50 || c->ms > 10000)))
             return bad(c, "WIFI <1..14|36..177> [50..10000 ms]");
         return c->kind = FC_WIFI;
+    }
+    if (!strcmp(w, "VRATE")) {
+        char m[24];
+        word(p, m, sizeof(m));
+        c->ms = 0;
+        if (!strcmp(a, "40")) c->ival = 1;
+        else if (!strcmp(a, "20")) c->ival = 2;
+        else if (!strcmp(a, "10")) c->ival = 3;
+        else return bad(c, "VRATE 40|20|10 [11..48 MHz]");
+        if (m[0] && (!to_int(m, &c->ms) || c->ms < 11 || c->ms > 48)) return bad(c, "VRATE 40|20|10 [11..48 MHz]");
+        return c->kind = FC_VRATE;
+    }
+    if (!strcmp(w, "AUTOSCAN")) {
+        if (!strcmp(a, "ON")) c->ival = 1;
+        else if (!strcmp(a, "OFF")) c->ival = 0;
+        else return bad(c, "AUTOSCAN ON|OFF");
+        return c->kind = FC_AUTOSCAN;
     }
     if (!strcmp(w, "STREAM")) {
         if (!strcmp(a, "ON")) c->ival = 1;

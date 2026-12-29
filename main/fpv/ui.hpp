@@ -146,6 +146,26 @@ constexpr int PICK_NONE = -1, PICK_CLOSE = -2, PICK_RESCAN = -4;
 int modes_hit(int x, int y, bool *wifi);
 int wifi_hit(int x, int y);                               /* PICK_CLOSE, PICK_RESCAN */
 
+/* Video page: the picture at the left, buttons down the right side. */
+constexpr int VP_X = 0, VP_Y = 20, VP_W = 400, VP_H = 300;   /* 400 x 240 rows, every 4th drawn twice */
+struct VideoView {
+    int mhz;
+    char name[8];              /* channel, or "" */
+    int sync;                  /* vid_state_t */
+    bool pal, inverted, hold;
+    bool autoscan;             /* AUTO is on */
+    int scan;                  /* auto scan at work: SCAN_SWEEPING or the MHz being checked; 0 no */
+    float pictures_per_s;
+    int gain;                  /* automatic, not SETUP's */
+    int clip_permille;
+};
+enum VideoHit : uint8_t { VH_NONE = 0, VH_CLOSE, VH_CH_PREV, VH_CHANNEL, VH_AUTO, VH_HOLD };
+VideoHit video_hit(int x, int y);
+/* the frequency under a tap on the spectrum or waterfall, 0 when it is on neither */
+int plot_mhz(const UiView &v, int x, int y);
+/* the channel (index) under such a tap, -1 when none is near */
+int plot_channel(const UiView &v, int x, int y);
+
 class Renderer {
 public:
     bool begin(lgfx::LovyanGFX *dst, bool psram = false);  /* allocates the sprites */
@@ -162,6 +182,9 @@ public:
     void draw_setup(const SetupView &s);
     void draw_modes(const ModesView &m);
     void draw_wifi(const WifiView &w);
+    void draw_video(const VideoView &w);            /* buttons and status */
+    void draw_video_status(const VideoView &w);
+    void draw_video_row(const uint8_t *grey, int row);
 
 private:
     void readout_box(const UiView &v, const UiChannel &c, int x, int w);

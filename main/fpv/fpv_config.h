@@ -88,6 +88,28 @@
 #define FPV_BAT_EMPTY_MV 3300   /* battery icon: empty .. full */
 #define FPV_BAT_FULL_MV 4150
 
+/* Video page: a slow monochrome picture of one frequency (video.h). */
+#define FPV_VIDEO_BW_MHZ 27     /* analog filter; 24.. keeps the sweep's PHY mode */
+#define FPV_VIDEO_MIN_MHZ 5000
+#define FPV_VIDEO_MAX_MHZ 6000
+#define FPV_VIDEO_SNAP_MHZ 9    /* a tap this close to a channel means that channel */
+/* Its gain is automatic and its own: SETUP's GAIN is the spectrum's alone. */
+#define FPV_VIDEO_GAIN 25       /* where it starts on a new frequency */
+#define FPV_VIDEO_LEVEL_LO 90   /* mean |I|, |Q| kept between these */
+#define FPV_VIDEO_LEVEL_HI 260
+
+/* Its auto scan (scan.h): bands A, B, E, F, R. */
+#define FPV_SCAN_LO_MHZ 5635
+#define FPV_SCAN_HI_MHZ 5955
+#define FPV_SCAN_GAIN 25        /* the sweep's gain ... */
+#define FPV_SCAN_GAIN_HI 40     /* ... every other time, for weak ones, while nothing is found */
+#define FPV_SCAN_LOST_MS 1500   /* no picture for this long starts it */
+#define FPV_SCAN_SNR_DB 10      /* peak above the floor worth a listen */
+#define FPV_SCAN_APART_MHZ 12   /* closer than this: the same signal */
+#define FPV_SCAN_SETTLE_MHZ 5   /* most the centre is corrected once there is a picture */
+#define FPV_SCAN_LISTEN_MS 450  /* per signal ... */
+#define FPV_SCAN_LINES_MS 1500  /* ... and once line syncs were seen */
+
 /* Display. */
 #define FPV_BW_MARK_INNER_MHZ 9.0f
 #define FPV_BW_MARK_OUTER_MHZ 17.0f
