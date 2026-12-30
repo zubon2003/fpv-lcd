@@ -22,7 +22,8 @@ extern "C" {
 #define VID_DECIM 4                     /* 40 -> 10 MS/s (the default; vid_set_decim) */
 #define VID_BB (VID_IQ_SAMPLES / VID_DECIM)
 #define VID_BB_MAX VID_IQ_SAMPLES       /* bb for a capture at 10 MS/s (decim 1) */
-#define VID_PHASE_LUT 4096              /* 64 x 64 */
+#define VID_PHASE_LUT (4096 + 256)      /* 64 x 64, then one per byte of the stream */
+#define VID_STREAM_SAMPLES 32768        /* one feed from the stream at 40 MS/s: 819 us, 12 lines */
 #define VID_LSB_PER_MHZ 410             /* demodulated units */
 
 typedef enum { VID_NO_SYNC = 0, VID_LINES, VID_LOCKED } vid_state_t;
@@ -76,6 +77,17 @@ int vid_gain(const vid_t *v, int gain, int gain_max);
 int64_t vid_next(vid_t *v, int64_t now, int lead);
 /* One capture (IQ10 words, 40 MS/s) triggered at t. */
 void vid_feed(vid_t *v, int64_t t, const uint32_t *iq, unsigned n);
+/* The same from the continuous stream (sdr_hw_stream): n bytes at 40 MS/s
+ * from ring[off] on, wrapping at size (off, size and n multiples of 4); each
+ * byte is I in bits 0..3 (bit 0 always 0) and Q in bits 4..7, the top four of
+ * the ten ADC bits. Needs vid_set_decim(v, 4, n). */
+void vid_feed8(vid_t *v, int64_t t, const uint8_t *ring, unsigned size, unsigned off, unsigned n);
+/* vid_feed8 in its two halves (to time them): demodulate, then the rest. */
+int vid_demod8(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, unsigned n);
+void vid_process(vid_t *v, int64_t t, int nbb);
+/* vid_demod8 a part at a time: outputs k0 .. k1 - 1 of nbb (4 bytes each),
+ * in order from 0, so it can follow the DMA as the block comes in. */
+void vid_demod8_part(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, int k0, int k1, int nbb);
 
 #ifdef __cplusplus
 }

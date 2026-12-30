@@ -158,7 +158,16 @@ static bool probe_capture;
  * task switch between the time stamp and the end of the capture. */
 static int64_t timed_target,timed_start;
 #endif
+#if FPV_LCD_MONITOR && CONFIG_IDF_TARGET_ESP32C5
+#include "esp_heap_caps.h"
+#include "fpv/sdr_hw.h"
+#include "iq_ring.h"                    /* the continuous stream (video page) */
+#define STREAM_STOP() iqr_stop()
+#else
+#define STREAM_STOP() ((void)0)
+#endif
 static bool acquire_iq(unsigned n,unsigned divider,unsigned *capture_us) {
+    STREAM_STOP();
     prepare_rx();
     
     for(unsigned j=0;j<n;j++)IQ_BUFFER[j]=0xa5a0055au;
@@ -278,11 +287,13 @@ static void handle_command(char *line);
 #include "fpv/sdr_hw.h"
 bool sdr_hw_tune(unsigned mhz) {
     if(!frequency_valid(mhz))return false;
+    STREAM_STOP();
     if(mhz!=frequency_mhz || !rx_ready){frequency_mhz=mhz;rx_ready=false;prepare_rx();}
     return true;
 }
 void sdr_hw_bandwidth(unsigned mhz) {
     /* 0 = widest analog filter; same as "BANDWIDTH 0". */
+    STREAM_STOP();
     rx_analog_filter=rx_bandwidth_dcap(mhz);
 #if CONFIG_IDF_TARGET_ESP32C5
     unsigned mode=rx_bandwidth_phy_mode(mhz);
@@ -295,8 +306,23 @@ void sdr_hw_gain(int index) {
     gain_apply();
 }
 int sdr_hw_gain_max(void) { return (int)gain_max(); }
+#if CONFIG_IDF_TARGET_ESP32C5
+const char *sdr_hw_stream_start(unsigned lane) { return iqr_start(lane, 0); }
+uint64_t sdr_hw_stream_written(void) { return iqr_written(); }
+const uint8_t *sdr_hw_stream_ring(unsigned *size) { *size = IQR_RING_BYTES; return (const uint8_t *)IQ_BUFFER; }
+void sdr_hw_stream_stop(void) { iqr_stop(); }
+void *sdr_hw_stream_spare(unsigned *bytes) { *bytes = IQR_SPARE_BYTES; return IQR_SPARE; }
+bool sdr_hw_stream_on(void) { return iqr.on; }
+int64_t sdr_hw_stream_start_us(void) { return iqr.start; }
+const char *sdr_hw_iq_ring(unsigned mhz, unsigned ms, unsigned lane, unsigned mode, sdr_iq_ring_t *out) {
+    if(!sdr_hw_tune(mhz))return "frequency";
+    if(mode&1u){unsigned us;if(!acquire_iq(256,1,&us))return "seed capture";}
+    return sdr_iq_ring_run(ms, lane, mode, out);
+}
+#endif
 bool sdr_hw_wifi_listen(unsigned channel, unsigned ms, void (*cb)(void *buf, int type)) {
 #if CONFIG_IDF_TARGET_ESP32C5
+    STREAM_STOP();
     static bool dual_band;
     if(!dual_band){dual_band=true;(void)esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);}
 #endif

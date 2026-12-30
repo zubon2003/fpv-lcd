@@ -52,7 +52,7 @@ void fpv_encode(const float *lin, int n, uint16_t *out);
 
 typedef enum {
     FC_BAD = -1, FC_NONE = 0, FC_HELLO, FC_STATE, FC_STREAM, FC_MODE, FC_CH, FC_GAIN, FC_SNR, FC_SPAN,
-    FC_NOLCD, FC_LCD, FC_WIFI, FC_WIFICHECK, FC_TOUCHLOG, FC_VIDEO, FC_VIDEOSTATE, FC_AUTOSCAN, FC_VRATE,
+    FC_NOLCD, FC_LCD, FC_WIFI, FC_WIFICHECK, FC_TOUCHLOG, FC_VIDEO, FC_VIDEOSTATE, FC_AUTOSCAN, FC_VRATE, FC_IQRING,
 } fpv_cmd_kind_t;
 
 typedef struct {

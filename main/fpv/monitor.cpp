@@ -283,10 +283,18 @@ static volatile int s_video_gain;           /* the video page's own gain */
 /* Video capture rate (test, FPV VRATE): code 1/2/3 = 40/20/10 MS/s, and the
  * analog filter for it (MHz). Slower captures cover more lines each, in a
  * narrower RF band. */
-static volatile int s_vid_rate = 2;          /* 20 MS/s: about 11 lines a capture, 18 MHz of RF */
-static volatile int s_vid_bw = 18;
+/* 4: the continuous 40 MS/s stream (sdr_hw_stream, the default); 1/2/3: timed
+ * snapshots at 40/20/10 MS/s (FPV VRATE). */
+#define VID_RATE_STREAM 4
+#define FPV_UI_PRIO 5                        /* the UI task's priority */
+static volatile int s_vid_rate = VID_RATE_STREAM;
+static volatile int s_vid_bw = 0;            /* the stream: the widest filter, as the sweep */
 static int vid_rate_msps(int code) { return code == 3 ? 10 : code == 2 ? 20 : 40; }
-static int vid_rate_bw(int code) { return code == 3 ? 11 : code == 2 ? 18 : FPV_VIDEO_BW_MHZ; }
+static int vid_rate_bw(int code) { return code == VID_RATE_STREAM ? 0 : code == 3 ? 11 : code == 2 ? 18 : FPV_VIDEO_BW_MHZ; }
+static uint32_t s_vs_feeds, s_vs_late, s_vs_wait_us;   /* the stream: feeds, too late, waiting */
+static uint32_t s_vs_feed_us, s_vs_demod_us;               /* the stream: time decoding */
+static uint32_t s_vs_cut;                                  /* blocks cut short */
+static int32_t s_vs_cut_k, s_vs_cut_ex, s_vs_cut_dt, s_vs_part_max;  /* debug: the last cut; slowest part (us) */
 static volatile bool s_video_hold;          /* the picture is frozen: no scan either */
 static vid_t *s_vid;                        /* allocated the first time */
 static volatile bool s_shutdown;            /* receiver -> UI: battery low */
@@ -355,6 +363,66 @@ static const char *mode_name(int m) { return mode_label((Mode)m); }
 static volatile int s_shown_mode;           /* what the LCD runs, for STATE? */
 
 static void link_reply(const char *s) { burst_serial_send(s, strlen(s)); }
+
+/* FPV IQRING (test): run the continuous capture, say how fast it came and
+ * which bits move, then the ring from its oldest byte as hex lines
+ * ("IQD <128 hex>"), then "IQEND". The sweep tunes again afterwards. */
+static void iq_ring_reply(const fpv_cmd_t &c) {
+    int gmax = sdr_hw_gain_max();
+    if (gmax <= 0 || gmax > FPV_GAIN_MAX) gmax = FPV_GAIN_MAX;
+    int g = c.start >= 0 ? (int)c.start : FPV_VIDEO_GAIN;
+    sdr_hw_gain(g > gmax ? gmax : g);
+    sdr_iq_ring_t r;
+    const char *why = sdr_hw_iq_ring((unsigned)c.ival, (unsigned)c.ms, (unsigned)c.nch, (unsigned)c.stop, &r);
+    char b[200];
+    if (why) {
+        snprintf(b, sizeof(b), "ERR iqring %s\n", why);
+        link_reply(b);
+        return;
+    }
+    unsigned toggles[8] = {}, hi[16] = {}, hq[16] = {};
+    uint8_t prev = r.ring[r.oldest];
+    for (unsigned k = 0; k < r.valid; k++) {
+        uint8_t v = r.ring[(r.oldest + k) % r.size];
+        uint8_t x = v ^ prev;
+        for (int j = 0; j < 8; j++) toggles[j] += (x >> j) & 1u;
+        hq[v & 15]++;
+        hi[v >> 4]++;
+        prev = v;
+    }
+    snprintf(b, sizeof(b),
+             "IQRING mhz=%d ms=%d lane=%d mode=%d gain=%d bytes=%lu nodes=%lu gaps=%lu span_us=%lu ksps=%lu heap=%lu valid=%lu\n",
+             c.ival, c.ms, c.nch, (int)c.stop, g, (unsigned long)r.bytes, (unsigned long)r.calls, (unsigned long)r.gaps,
+             (unsigned long)r.span_us,
+             r.span_us ? (unsigned long)((uint64_t)(r.bytes - r.bytes / (r.calls ? r.calls : 1)) * 1000u / r.span_us) : 0ul,
+             (unsigned long)r.heap_used, (unsigned long)r.valid);
+    link_reply(b);
+    int n = snprintf(b, sizeof(b), "TOGGLE");
+    for (int j = 0; j < 8; j++) n += snprintf(b + n, sizeof(b) - n, " %u", toggles[j]);
+    snprintf(b + n, sizeof(b) - n, "\n");
+    link_reply(b);
+    n = snprintf(b, sizeof(b), "HIST_I");
+    for (int j = 0; j < 16; j++) n += snprintf(b + n, sizeof(b) - n, " %u", hi[j]);
+    snprintf(b + n, sizeof(b) - n, "\n");
+    link_reply(b);
+    n = snprintf(b, sizeof(b), "HIST_Q");
+    for (int j = 0; j < 16; j++) n += snprintf(b + n, sizeof(b) - n, " %u", hq[j]);
+    snprintf(b + n, sizeof(b) - n, "\n");
+    link_reply(b);
+    static const char hx[] = "0123456789abcdef";
+    for (unsigned k = 0; k + 64 <= r.valid; k += 64) {
+        memcpy(b, "IQD ", 4);
+        for (unsigned j = 0; j < 64; j++) {
+            uint8_t v = r.ring[(r.oldest + k + j) % r.size];
+            b[4 + 2 * j] = hx[v >> 4];
+            b[5 + 2 * j] = hx[v & 15];
+        }
+        b[132] = '\n';
+        b[133] = 0;
+        link_reply(b);
+    }
+    link_reply("IQEND\n");
+}
 
 /* Everything or nothing within the deadline; a host that stopped reading
  * turns streaming off instead of stalling the receiver. */
@@ -638,6 +706,9 @@ static void fpv_command(const char *line, const sweep_plan_t &plan, int gain) {
         snprintf(r, sizeof(r), "OK rate=%d bw=%d\n", vid_rate_msps(c.ival), (int)s_vid_bw);
         link_reply(r);
         return;
+    case FC_IQRING:
+        iq_ring_reply(c);
+        return;
     case FC_VIDEO:
         s_open_video = c.ival;
         link_reply("OK\n");
@@ -645,11 +716,15 @@ static void fpv_command(const char *line, const sweep_plan_t &plan, int gain) {
     case FC_VIDEOSTATE:
         if (!s_vid || !s_video_mhz) { link_reply("VIDEO mhz=0\n"); return; }
         snprintf(r, sizeof(r),
-                 "VIDEO mhz=%d sync=%d std=%s inv=%d pictures=%u depth_khz=%d field_us=%d level=%d clip=%d gain=%d auto=%d scan=%d rate=%d bw=%d span=%d\n",
+                 "VIDEO mhz=%d sync=%d std=%s inv=%d pictures=%u depth_khz=%d field_us=%d level=%d clip=%d gain=%d auto=%d scan=%d rate=%d bw=%d span=%d stream=%d feeds=%lu late=%lu wait_ms=%lu feed_ms=%lu demod_ms=%lu cut=%lu cut_k=%ld cut_ex=%ld cut_dt=%ld part_max=%ld\n",
                  (int)s_video_mhz, (int)s_vid->state, s_vid->pal ? "PAL" : "NTSC", s_vid->inverted ? 1 : 0,
                  s_vid->pictures, (int)(s_vid->depth * 1000 / VID_LSB_PER_MHZ), (int)(s_vid->field_q8 / 2560),
                  s_vid->level, s_vid->clip_permille, gain, s_set.autoscan ? 1 : 0, (int)s_video_scan,
-                 vid_rate_msps(s_vid_rate), (int)s_vid_bw, s_vid->span);
+                 vid_rate_msps(s_vid_rate), (int)s_vid_bw, s_vid->span, s_vid_rate == VID_RATE_STREAM ? 1 : 0,
+                 (unsigned long)s_vs_feeds, (unsigned long)s_vs_late, (unsigned long)(s_vs_wait_us / 1000),
+                 (unsigned long)(s_vs_feed_us / 1000), (unsigned long)(s_vs_demod_us / 1000),
+                 (unsigned long)s_vs_cut, (long)s_vs_cut_k, (long)s_vs_cut_ex, (long)s_vs_cut_dt, (long)s_vs_part_max);
+        s_vs_part_max = 0;
         link_reply(r);
         return;
     case FC_WIFICHECK:
@@ -744,8 +819,99 @@ static void video_tune(VideoRx &r, int mhz) {
     sdr_hw_gain(r.gain);
 }
 
+/* The stream: wait for the stretch video.c asks for, then demodulate it
+ * straight from the ring. Times are ticks of 0.1 us = 4 bytes of the stream,
+ * counted from the stream's start (on the esp_timer clock across restarts). */
+static void video_step_stream(VideoRx &r) {
+    if ((++r.n & 15) == 0) vTaskDelay(1);    /* let the idle task run */
+    if (!sdr_hw_stream_on() && sdr_hw_stream_start(0)) {
+        s_rx_errors++;
+        vTaskDelay(10);
+        return;
+    }
+    unsigned size;
+    const uint8_t *ring = sdr_hw_stream_ring(&size);
+    const unsigned n = VID_STREAM_SAMPLES;
+    const int64_t base = sdr_hw_stream_start_us() * 10;
+    uint64_t w = sdr_hw_stream_written();
+    int64_t at = vid_next(s_vid, base + (int64_t)(w / 4), 0) - base;
+    if (at < (int64_t)(w / 4)) at = (int64_t)(w / 4);   /* gone already: now */
+    const uint64_t s0 = (uint64_t)at * 4;
+    int64_t t_wait = esp_timer_get_time();
+    /* Above the UI task until the block is done, the sleep included: it
+     * would otherwise draw on past the block's start, longer than the ring
+     * lasts (1.2 ms). */
+    UBaseType_t prio = uxTaskPriorityGet(nullptr);
+    vTaskPrioritySet(nullptr, FPV_UI_PRIO + 1);
+    while (s0 + 4032 > w && s0 + 4032 - w > 80000) {   /* more than 2 ms to go: sleep */
+        vTaskDelay(1);
+        w = sdr_hw_stream_written();
+    }
+    while (w < s0 + 4032) w = sdr_hw_stream_written();
+    s_vs_wait_us += (uint32_t)(esp_timer_get_time() - t_wait);
+    /* The demodulator (about 19 bytes a microsecond) is slower than the DMA
+     * (40): it starts on the block as soon as its first part is in, and
+     * follows the DMA, a part at a time, before the next lap comes round.
+     * Each part is checked afterwards: the DMA, a lap later, must not have
+     * reached its start; the block is cut where it has. */
+    int64_t t_feed = esp_timer_get_time();
+    const int nbb = (int)(n / 4) > VID_BB_MAX ? VID_BB_MAX : (int)(n / 4);
+    const int part = 1008;                   /* outputs: a descriptor's bytes */
+    const unsigned off = (unsigned)(s0 % size);
+    /* the demodulated block in internal RAM next to the ring: PSRAM (40 MHz
+     * quad) takes it no faster than about 20 bytes a microsecond */
+    unsigned spare_bytes;
+    int16_t *spare = (int16_t *)sdr_hw_stream_spare(&spare_bytes);
+    int16_t *psram_bb = s_vid->bb;
+    if (spare_bytes >= sizeof(int16_t) * (unsigned)nbb) s_vid->bb = spare;
+    int k = 0;
+    while (k < nbb) {
+        int k1 = k + part < nbb ? k + part : nbb;
+        uint64_t end = s0 + 4u * (uint64_t)k1;
+        while (w < end) w = sdr_hw_stream_written();
+        int64_t tp = esp_timer_get_time();
+        vid_demod8_part(s_vid, ring, size, off, k, k1, nbb);
+        w = sdr_hw_stream_written();
+        int32_t dt = (int32_t)(esp_timer_get_time() - tp);
+        if (dt > s_vs_part_max) s_vs_part_max = dt;
+        if (w + 4032 > s0 + 4u * (uint64_t)k + size) {
+            s_vs_cut_k = k;
+            s_vs_cut_ex = (int32_t)(w + 4032 - (s0 + 4u * (uint64_t)k + size));
+            s_vs_cut_dt = dt;
+            break;
+        }
+        k = k1;
+    }
+    s_vs_demod_us += (uint32_t)(esp_timer_get_time() - t_feed);
+    if (k < nbb) {
+        s_vs_cut++;
+        if (k < 2048) {                          /* too little to be worth it */
+            s_vid->bb = psram_bb;
+            vTaskPrioritySet(nullptr, prio);
+            s_vs_late++;
+            return;
+        }
+        vid_demod8_part(s_vid, ring, size, off, k, k, k);   /* the level of what is kept */
+    }
+    vid_process(s_vid, base + at, k);
+    s_vid->bb = psram_bb;
+    s_vs_feed_us += (uint32_t)(esp_timer_get_time() - t_feed);
+    vTaskPrioritySet(nullptr, prio);
+    s_vs_feeds++;
+    if (r.n & (s_vid->state == VID_LOCKED ? 7 : 3)) return;
+    int g = vid_gain(s_vid, r.gain, r.gmax);
+    if (g != r.gain) {
+        /* the forced gain takes effect when the receiver is prepared again:
+         * stop, and the next step starts the stream with it */
+        s_video_gain = r.gain = g;
+        sdr_hw_stream_stop();
+        sdr_hw_gain(g);
+    }
+}
+
 /* One capture, at the moment video.c asks for. */
 static void video_step(VideoRx &r) {
+    if (r.rate == VID_RATE_STREAM) { video_step_stream(r); return; }
     if ((++r.n & 15) == 0) vTaskDelay(1);    /* let the idle task run */
     int64_t at = (vid_next(s_vid, esp_timer_get_time() * 10, 5000) + 9) / 10;
     while (at - esp_timer_get_time() > 2500) vTaskDelay(1);
@@ -827,7 +993,9 @@ static void run_video(const sweep_plan_t &plan) {
         if (!video_service(r)) break;
         if (r.rate != s_vid_rate) {              /* FPV VRATE: a new rate, filter and sync */
             r.rate = s_vid_rate;
-            vid_set_decim(s_vid, 4 / (1 << (r.rate - 1)), VID_IQ_SAMPLES);
+            if (r.rate == VID_RATE_STREAM) vid_set_decim(s_vid, 4, VID_STREAM_SAMPLES);
+            else vid_set_decim(s_vid, 4 / (1 << (r.rate - 1)), VID_IQ_SAMPLES);
+            sdr_hw_stream_stop();
             r.mhz = 0;
         }
         if (want != r.mhz) {
@@ -856,6 +1024,7 @@ static void run_video(const sweep_plan_t &plan) {
         settle = r.mhz != 0;
         t_ok = esp_timer_get_time();
     }
+    sdr_hw_stream_stop();
     s_video_mhz = 0;
 }
 
@@ -1891,6 +2060,6 @@ extern "C" void fpv_monitor_main(void) {
     s_lock = xSemaphoreCreateMutex();
     settings_load();
     s_req.gain = s_set.gain;
-    xTaskCreate(ui_task, "fpv_ui", 8192, nullptr, 5, &s_ui_task);
+    xTaskCreate(ui_task, "fpv_ui", 8192, nullptr, FPV_UI_PRIO, &s_ui_task);
     receiver_loop();
 }

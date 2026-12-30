@@ -95,9 +95,31 @@ fpv_cmd_kind_t fpv_parse(const char *line, const char *const *single, int nsingl
         if (!strcmp(a, "40")) c->ival = 1;
         else if (!strcmp(a, "20")) c->ival = 2;
         else if (!strcmp(a, "10")) c->ival = 3;
-        else return bad(c, "VRATE 40|20|10 [11..48 MHz]");
+        else if (!strcmp(a, "STREAM")) c->ival = 4;
+        else return bad(c, "VRATE STREAM|40|20|10 [11..48 MHz]");
         if (m[0] && (!to_int(m, &c->ms) || c->ms < 11 || c->ms > 48)) return bad(c, "VRATE 40|20|10 [11..48 MHz]");
         return c->kind = FC_VRATE;
+    }
+    if (!strcmp(w, "IQRING")) {   /* test: IQRING <MHz or channel> [ms] [lane] [gain] [mode] */
+        const char *e = "IQRING <5000..6000 or a channel> [1..2000 ms] [lane 0..2, 10+k: DIAG k..k+6] [gain] [mode]";
+        fpv_channel_t ch;
+        char m[24], l[24], g[24], o[24];
+        p = word(p, m, sizeof(m));
+        p = word(p, l, sizeof(l));
+        p = word(p, g, sizeof(g));
+        word(p, o, sizeof(o));
+        if (fpv_channel_parse(a, &ch) || ch.freq_mhz < FPV_VIDEO_MIN_MHZ || ch.freq_mhz > FPV_VIDEO_MAX_MHZ) return bad(c, e);
+        c->ival = ch.freq_mhz;
+        c->ms = 200;
+        c->nch = 0;
+        c->start = -1;
+        int v;
+        if (m[0] && (!to_int(m, &c->ms) || c->ms < 1 || c->ms > 2000)) return bad(c, e);
+        if (l[0] && (!to_int(l, &c->nch) || c->nch < 0 || (c->nch > 2 && c->nch < 10) || c->nch > 50)) return bad(c, e);
+        if (g[0]) { if (!to_int(g, &v) || v < 0 || v > 127) return bad(c, e); c->start = (float)v; }
+        c->stop = 0;
+        if (o[0]) { if (!to_int(o, &v) || v < 0 || v > 255) return bad(c, e); c->stop = (float)v; }
+        return c->kind = FC_IQRING;
     }
     if (!strcmp(w, "AUTOSCAN")) {
         if (!strcmp(a, "ON")) c->ival = 1;

@@ -17,6 +17,9 @@ static int line_q8(const vid_t *v) { return v->pal ? T_PAL_Q8 : T_NTSC_Q8; }
 static int first_row(const vid_t *v) { return v->pal ? 23 : 18; }
 static int active_rows(const vid_t *v) { return v->pal ? 288 : 240; }
 
+/* the stream's byte -> phase table, in internal RAM (the big one is in PSRAM) */
+static uint16_t s_lut8[256];
+
 void vid_init(vid_t *v, uint16_t *lut, int16_t *bb, uint8_t *pic, volatile uint8_t *dirty) {
     memset(v, 0, sizeof(*v));
     v->lut = lut;
@@ -33,6 +36,13 @@ void vid_init(vid_t *v, uint16_t *lut, int16_t *bb, uint8_t *pic, volatile uint8
             double a = atan2(-((q ^ 32) - 31.5), (i ^ 32) - 31.5) / (2.0 * 3.14159265358979323846);
             lut[(q << 6) | i] = (uint16_t)(int32_t)lround(a * 65536.0);
         }
+    /* the stream's bytes: I = bits 0..3 (bit 0 is always 0: steps of 2),
+     * Q = bits 4..7, two's complement, the middles of their steps */
+    for (int b = 0; b < 256; b++) {
+        double i = (double)(((b & 15) ^ 8) - 8) + 1.0, q = (double)(((b >> 4) ^ 8) - 8) + 0.5;
+        double a = atan2(-q, i) / (2.0 * 3.14159265358979323846);
+        lut[4096 + b] = s_lut8[b] = (uint16_t)(int32_t)lround(a * 65536.0);
+    }
     vid_reset(v);
 }
 
@@ -342,11 +352,71 @@ static void on_vsync(vid_t *v, int64_t at) {
     v->v_check = at + ((v->v_step * v->field_q8) >> 8) - 3000;
 }
 
+static void process(vid_t *v, int64_t t, int nbb);
+
 void vid_feed(vid_t *v, int64_t t, const uint32_t *iq, unsigned n) {
     const int nmax = v->decim == 4 ? VID_BB : VID_BB_MAX;
     const int nbb = (int)(n / (unsigned)v->decim) > nmax ? nmax : (int)(n / (unsigned)v->decim);
-    pulse_t p[MAX_PULSES];
     demod(v, iq, nbb);
+    process(v, t, nbb);
+}
+
+/* The stream's demodulator: four bytes per 0.1 us, as demod() at 40 MS/s. */
+/* Outputs k0 .. k1 - 1 of a block starting at byte off (4 bytes each);
+ * k1 == nbb finishes the level and clip of the whole block. */
+static void demod8(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, int k0, int k1, int nbb) {
+    static const uint8_t mag[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1};   /* |x| of a nibble, roughly */
+    static uint32_t sum, clip, cnt;
+    if (k0 == 0) sum = clip = cnt = 0;
+    const uint16_t *lut = s_lut8;
+    int16_t *out = v->bb;
+    const int inv = v->inverted ? -1 : 1;
+    unsigned at = (off + 4u * (unsigned)k0) % size;
+    uint32_t prev = lut[ring[(at + size - 1) % size]];
+    for (int k = k0; k < k1; k++) {
+        const uint8_t *s = ring + at;
+        const uint32_t wd = *(const uint32_t *)s;   /* (off and size are multiples of 4) */
+        /* The phase steps add up to the last minus the first: every other
+         * sample is enough to unwrap them (to 10 MHz either way) */
+        uint32_t p1 = lut[(wd >> 8) & 255], p3 = lut[wd >> 24];
+        int32_t d = (int16_t)(p1 - prev) + (int16_t)(p3 - p1);
+        prev = p3;
+        out[k] = (int16_t)((d >> 4) * inv);
+        if ((k & 3) == 0) {
+            uint8_t b = s[0];
+            unsigned a = mag[b & 15], q = mag[b >> 4];
+            sum += a + q;
+            clip += a >= 7 || q >= 7;
+            cnt++;
+        }
+        at += 4;
+        if (at >= size) at -= size;
+    }
+    if (k0 == 0) out[0] = out[1];
+    if (k1 < nbb) return;
+    /* in the ten-bit units of demod(): a nibble step is 64 */
+    v->level = cnt ? (int)(sum * 64 / (2 * cnt)) : 0;
+    v->clip_permille = cnt ? (int)(clip * 1000 / cnt) : 0;
+}
+
+int vid_demod8(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, unsigned n) {
+    const int nbb = (int)(n / 4) > VID_BB_MAX ? VID_BB_MAX : (int)(n / 4);
+    demod8(v, ring, size, off, 0, nbb, nbb);
+    return nbb;
+}
+
+void vid_demod8_part(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, int k0, int k1, int nbb) {
+    demod8(v, ring, size, off, k0, k1, nbb);
+}
+
+void vid_process(vid_t *v, int64_t t, int nbb) { process(v, t, nbb); }
+
+void vid_feed8(vid_t *v, int64_t t, const uint8_t *ring, unsigned size, unsigned off, unsigned n) {
+    process(v, t, vid_demod8(v, ring, size, off, n));
+}
+
+static void process(vid_t *v, int64_t t, int nbb) {
+    pulse_t p[MAX_PULSES];
     const int16_t *x = v->bb;
 
     int32_t tip = find_tip(x, nbb);
