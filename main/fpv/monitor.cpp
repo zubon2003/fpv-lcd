@@ -288,13 +288,14 @@ static volatile int s_video_gain;           /* the video page's own gain */
 #define VID_RATE_STREAM 4
 #define FPV_UI_PRIO 5                        /* the UI task's priority */
 static volatile int s_vid_rate = VID_RATE_STREAM;
-static volatile int s_vid_bw = 0;            /* the stream: the widest filter, as the sweep */
+static volatile int s_vid_bw = 18;           /* as the 20 MS/s captures: the next channel, 20 MHz off, weaker */
 static int vid_rate_msps(int code) { return code == 3 ? 10 : code == 2 ? 20 : 40; }
-static int vid_rate_bw(int code) { return code == VID_RATE_STREAM ? 0 : code == 3 ? 11 : code == 2 ? 18 : FPV_VIDEO_BW_MHZ; }
+static int vid_rate_bw(int code) { return code == VID_RATE_STREAM ? 18 : code == 3 ? 11 : code == 2 ? 18 : FPV_VIDEO_BW_MHZ; }
 static uint32_t s_vs_feeds, s_vs_late, s_vs_wait_us;   /* the stream: feeds, too late, waiting */
 static uint32_t s_vs_feed_us, s_vs_demod_us;               /* the stream: time decoding */
 static uint32_t s_vs_cut;                                  /* blocks cut short */
-static int32_t s_vs_cut_k, s_vs_cut_ex, s_vs_cut_dt, s_vs_part_max;  /* debug: the last cut; slowest part (us) */
+static uint32_t s_vs_alias;                                /* blocks of the next channel (VID_ALIAS_ADJ) */
+static uint32_t s_vs_stuck;                                /* restarts: the stream's samples did not move */
 static volatile bool s_video_hold;          /* the picture is frozen: no scan either */
 static vid_t *s_vid;                        /* allocated the first time */
 static volatile bool s_shutdown;            /* receiver -> UI: battery low */
@@ -716,15 +717,14 @@ static void fpv_command(const char *line, const sweep_plan_t &plan, int gain) {
     case FC_VIDEOSTATE:
         if (!s_vid || !s_video_mhz) { link_reply("VIDEO mhz=0\n"); return; }
         snprintf(r, sizeof(r),
-                 "VIDEO mhz=%d sync=%d std=%s inv=%d pictures=%u depth_khz=%d field_us=%d level=%d clip=%d gain=%d auto=%d scan=%d rate=%d bw=%d span=%d stream=%d feeds=%lu late=%lu wait_ms=%lu feed_ms=%lu demod_ms=%lu cut=%lu cut_k=%ld cut_ex=%ld cut_dt=%ld part_max=%ld\n",
+                 "VIDEO mhz=%d sync=%d std=%s inv=%d pictures=%u depth_khz=%d field_us=%d level=%d clip=%d gain=%d auto=%d scan=%d rate=%d bw=%d span=%d stream=%d feeds=%lu late=%lu wait_ms=%lu feed_ms=%lu demod_ms=%lu cut=%lu alias=%lu adj=%d stuck=%lu\n",
                  (int)s_video_mhz, (int)s_vid->state, s_vid->pal ? "PAL" : "NTSC", s_vid->inverted ? 1 : 0,
                  s_vid->pictures, (int)(s_vid->depth * 1000 / VID_LSB_PER_MHZ), (int)(s_vid->field_q8 / 2560),
                  s_vid->level, s_vid->clip_permille, gain, s_set.autoscan ? 1 : 0, (int)s_video_scan,
                  vid_rate_msps(s_vid_rate), (int)s_vid_bw, s_vid->span, s_vid_rate == VID_RATE_STREAM ? 1 : 0,
                  (unsigned long)s_vs_feeds, (unsigned long)s_vs_late, (unsigned long)(s_vs_wait_us / 1000),
                  (unsigned long)(s_vs_feed_us / 1000), (unsigned long)(s_vs_demod_us / 1000),
-                 (unsigned long)s_vs_cut, (long)s_vs_cut_k, (long)s_vs_cut_ex, (long)s_vs_cut_dt, (long)s_vs_part_max);
-        s_vs_part_max = 0;
+                 (unsigned long)s_vs_cut, (unsigned long)s_vs_alias, s_vid->adj, (unsigned long)s_vs_stuck);
         link_reply(r);
         return;
     case FC_WIFICHECK:
@@ -869,17 +869,9 @@ static void video_step_stream(VideoRx &r) {
         int k1 = k + part < nbb ? k + part : nbb;
         uint64_t end = s0 + 4u * (uint64_t)k1;
         while (w < end) w = sdr_hw_stream_written();
-        int64_t tp = esp_timer_get_time();
         vid_demod8_part(s_vid, ring, size, off, k, k1, nbb);
         w = sdr_hw_stream_written();
-        int32_t dt = (int32_t)(esp_timer_get_time() - tp);
-        if (dt > s_vs_part_max) s_vs_part_max = dt;
-        if (w + 4032 > s0 + 4u * (uint64_t)k + size) {
-            s_vs_cut_k = k;
-            s_vs_cut_ex = (int32_t)(w + 4032 - (s0 + 4u * (uint64_t)k + size));
-            s_vs_cut_dt = dt;
-            break;
-        }
+        if (w + 4032 > s0 + 4u * (uint64_t)k + size) break;
         k = k1;
     }
     s_vs_demod_us += (uint32_t)(esp_timer_get_time() - t_feed);
@@ -892,6 +884,25 @@ static void video_step_stream(VideoRx &r) {
             return;
         }
         vid_demod8_part(s_vid, ring, size, off, k, k, k);   /* the level of what is kept */
+    }
+    if (s_vid->adj == 0) {
+        /* Not one step in 8192 samples: no signal or noise does that. Seen
+         * sometimes on the first start after a retune; starting again (the
+         * receiver is prepared again) brings the samples back. */
+        s_vs_stuck++;
+        s_vid->bb = psram_bb;
+        vTaskPrioritySet(nullptr, prio);
+        sdr_hw_stream_stop();
+        return;
+    }
+    if (s_vid->adj > VID_ALIAS_ADJ) {
+        /* the next channel's picture, folded onto this one: no sync here, so
+         * AUTO goes and finds it where it is */
+        s_vs_alias++;
+        if (s_vid->state != VID_NO_SYNC) vid_search(s_vid);
+        s_vid->bb = psram_bb;
+        vTaskPrioritySet(nullptr, prio);
+        return;
     }
     vid_process(s_vid, base + at, k);
     s_vid->bb = psram_bb;

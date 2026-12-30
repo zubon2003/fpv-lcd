@@ -366,8 +366,8 @@ void vid_feed(vid_t *v, int64_t t, const uint32_t *iq, unsigned n) {
  * k1 == nbb finishes the level and clip of the whole block. */
 static void demod8(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, int k0, int k1, int nbb) {
     static const uint8_t mag[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1};   /* |x| of a nibble, roughly */
-    static uint32_t sum, clip, cnt;
-    if (k0 == 0) sum = clip = cnt = 0;
+    static uint32_t sum, clip, cnt, adj;
+    if (k0 == 0) sum = clip = cnt = adj = 0;
     const uint16_t *lut = s_lut8;
     int16_t *out = v->bb;
     const int inv = v->inverted ? -1 : 1;
@@ -383,6 +383,7 @@ static void demod8(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, i
         prev = p3;
         out[k] = (int16_t)((d >> 4) * inv);
         if ((k & 3) == 0) {
+            adj += (uint32_t)abs((int16_t)(p1 - lut[wd & 255]));
             uint8_t b = s[0];
             unsigned a = mag[b & 15], q = mag[b >> 4];
             sum += a + q;
@@ -397,6 +398,7 @@ static void demod8(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, i
     /* in the ten-bit units of demod(): a nibble step is 64 */
     v->level = cnt ? (int)(sum * 64 / (2 * cnt)) : 0;
     v->clip_permille = cnt ? (int)(clip * 1000 / cnt) : 0;
+    v->adj = cnt ? (int)(adj / cnt) : 0;
 }
 
 int vid_demod8(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, unsigned n) {

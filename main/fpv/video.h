@@ -23,6 +23,10 @@ extern "C" {
 #define VID_BB (VID_IQ_SAMPLES / VID_DECIM)
 #define VID_BB_MAX VID_IQ_SAMPLES       /* bb for a capture at 10 MS/s (decim 1) */
 #define VID_PHASE_LUT (4096 + 256)      /* 64 x 64, then one per byte of the stream */
+/* Above this (0.31 turn: the carrier more than about 12 MHz off at
+ * 40 MS/s) the block is the next channel's picture folded onto this one:
+ * every other sample, as demod8 takes them, cannot tell 20 MHz from 0. */
+#define VID_ALIAS_ADJ 20000
 #define VID_STREAM_SAMPLES 32768        /* one feed from the stream at 40 MS/s: 819 us, 12 lines */
 #define VID_LSB_PER_MHZ 410             /* demodulated units */
 
@@ -43,6 +47,8 @@ typedef struct {
     int32_t depth;                      /* blank - tip, eased; 0 = none yet */
     int level;                          /* mean of |I| and |Q| of the last capture */
     int clip_permille;
+    int adj;                            /* the stream: mean |phase step| between neighbouring samples
+                                         * (1/65536 turn); a carrier 20 MHz off steps half a turn */
     int64_t mean_sum;                   /* of the demodulated captures since locked: the carrier's */
     int mean_n;                         /* offset, as transmitters couple the video by AC */
     unsigned pictures;                  /* complete passes */
