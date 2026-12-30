@@ -1,6 +1,6 @@
 {
   "name": "FPV band monitor EXPERIMENTAL video (XIAO ESP32-C5, 3.5\" Capacitive Touch LCD)",
-  "version": "7d51834",
+  "version": "6fbf3b7",
   "new_install_prompt_erase": true,
   "builds": [
     {
