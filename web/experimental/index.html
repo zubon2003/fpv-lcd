@@ -73,7 +73,7 @@ footer { color: var(--muted); font-size: 0.85rem; display: grid; gap: 4px; }
   </section>
 
   <section aria-labelledby="h-stream">
-    <h2 id="h-stream">この版のテスト内容（6fbf3b7）</h2>
+    <h2 id="h-stream">この版のテスト内容（193cab8）</h2>
     <p>映像を、決まった時刻の取り込みではなく <strong>40 MS/s の連続した IQ</strong> から作ります（約 5 枚/秒、これまで約 2.7 枚/秒）。受信部の診断出力を空きピン 7 本（GPIO 2、3、4、5、7、25、27）で折り返して読むので、<strong>これらのピンには何もつながないでください</strong>（映像の表示中は GPIO27 の LED が光ることがあります）。</p>
   </section>
 
@@ -102,7 +102,7 @@ footer { color: var(--muted); font-size: 0.85rem; display: grid; gap: 4px; }
         <span slot="unsupported" class="warn">このブラウザは USB 書き込み（Web Serial）に対応していません。パソコンの Chrome か Edge で開いてください。</span>
         <span slot="not-allowed" class="warn">このページは https で開く必要があります。</span>
       </esp-web-install-button>
-      <p class="note">ファームのバージョン <span class="mono">6fbf3b7</span>（ブランチ iq-ring）・ チップ ESP32-C5 ・ アドレス 0x0 に 1 ファイル</p>
+      <p class="note">ファームのバージョン <span class="mono">193cab8</span>（ブランチ iq-ring）・ チップ ESP32-C5 ・ アドレス 0x0 に 1 ファイル</p>
     </div>
     <ol>
       <li>XIAO ESP32-C5 を USB-C でパソコンにつなぐ。</li>
@@ -118,7 +118,7 @@ footer { color: var(--muted); font-size: 0.85rem; display: grid; gap: 4px; }
     <h2 id="h-manual">コマンドで書く場合</h2>
     <p><a href="firmware/fpv-lcd-xiao-c5-captouch35-exp.bin">fpv-lcd-xiao-c5-captouch35-exp.bin</a> を保存して 0x0 に書き込む：</p>
     <pre><code>python -m esptool --chip esp32c5 write-flash 0x0 fpv-lcd-xiao-c5-captouch35-exp.bin</code></pre>
-    <p class="note">SHA-256：<span class="mono" style="word-break: break-all">bdee06df269606a62a3d1454e0f089621d1a5934189b3c94d42f37d5ea28cc30</span></p>
+    <p class="note">SHA-256：<span class="mono" style="word-break: break-all">274ab0a769595eea17f9b1b0a9dcd33a7525af6d6057448fc2e2322e31b38f50</span></p>
   </section>
 
   <footer>
