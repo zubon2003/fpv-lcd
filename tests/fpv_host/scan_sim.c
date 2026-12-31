@@ -12,10 +12,11 @@
 enum { VIDEO, CW, WIFI };
 typedef struct { int kind; double mhz, db; int inv; } tx_t;          /* db over the noise in 20 MHz */
 static tx_t *T; static int NT; static double now_; static int lo_, checked[32], nchecked;
-static uint32_t buf[VID_IQ_SAMPLES]; static vid_t v; static int amp_;
+#define AIR_MAX (4 * VID_BLOCK + 4)                                     /* a block and the byte before it */
+static uint32_t buf[AIR_MAX]; static uint8_t ring[AIR_MAX]; static int16_t bb[VID_BLOCK]; static vid_t v; static int amp_;
 static double hlp[63], mean_ire;
 static void air(double us, int n, int dec, uint32_t *o) {
-    int N = n * dec + 64; static float complex x[VID_IQ_SAMPLES * 2 + 128];
+    int N = n * dec + 64; static float complex x[AIR_MAX * 2 + 128];
     double ns = sqrt(4.0 / 2);                                       /* noise power 4 in 80 MHz = 1 in 20 */
     for (int k = 0; k < N; k++) x[k] = ns * gauss() + I * ns * gauss();
     for (int t = 0; t < NT; t++) {
@@ -45,12 +46,20 @@ static void air(double us, int n, int dec, uint32_t *o) {
 }
 static bool hop(void *c, int mhz, const uint32_t **iq) { lo_ = mhz; now_ += 30000; air(now_, FPV_SAMPLES, 1, buf); *iq = buf; now_ += 9000; return true; }
 static void tune(void *c, int mhz) { lo_ = mhz; now_ += 2000; amp_ = 100; checked[nchecked++ & 31] = mhz; }
+/* One block of the stream, as monitor.cpp reads it (the top four bits of I and Q). */
 static bool step(void *c) {
-    int64_t us = (vid_next(&v, (int64_t)(now_ * 10), 5000) + 9) / 10; now_ = us;
-    air(now_, VID_IQ_SAMPLES, 2, buf);
-    vid_feed(&v, us * 10, buf, VID_IQ_SAMPLES);
+    int64_t tr = vid_next(&v, (int64_t)(now_ * 10)); if (tr < now_ * 10) tr = (int64_t)(now_ * 10);
+    now_ = tr / 10.0;
+    air(now_ - 0.1, AIR_MAX, 2, buf);
+    for (int k = 0; k < AIR_MAX; k++) {
+        int i = (int)(buf[k] << 22) >> 22, q = (int)(buf[k] << 12) >> 22;
+        ring[k] = (uint8_t)(((i >> 6) & 14) | (((q >> 6) & 15) << 4));
+    }
+    vid_demod_stream(&v, ring, AIR_MAX, 4, 0, VID_BLOCK, VID_BLOCK);
+    if (v.adj <= VID_ALIAS_ADJ) vid_process(&v, tr, VID_BLOCK);
+    else if (v.state != VID_NO_SYNC) vid_search(&v);
     if (v.level > FPV_VIDEO_LEVEL_HI) amp_ = amp_ * .8; else if (v.level < FPV_VIDEO_LEVEL_LO) amp_ = amp_ * 1.3 + 1;
-    now_ += 410 + 3000; return true;
+    now_ += 4 * VID_BLOCK / 40.0 + 1500; return true;
 }
 static int64_t clk(void *c) { return (int64_t)now_; }
 static void status(void *c, int mhz) {}
@@ -60,8 +69,8 @@ int main(int c, char **a) {
     double s = 0; for (int j = 0; j < 63; j++) { double t = j - 31, h = t ? sin(6.283185307 * 13 / 80 * t) / (3.14159265 * t) : 2 * 13 / 80.; h *= .5 + .5 * cos(3.14159265 * t / 32); hlp[j] = h; s += h; }
     for (int j = 0; j < 63; j++) hlp[j] /= s;
     for (int k = 0; k < 400000; k++) mean_ire += ire(k * 33366.67 / 400000) / 400000;
-    static uint16_t lut[4096]; static uint8_t pic[VID_W * VID_H], dirty[VID_H]; static float sweep[SWEEP_MAX_BINS], psd[DSP_NFFT]; static uint32_t scr[SWEEP_MAX_BINS];
-    dsp_init(); vid_init(&v, lut, (int16_t *)sweep, pic, dirty);
+    static uint8_t pic[VID_W * VID_H]; static float sweep[SWEEP_MAX_BINS], psd[DSP_NFFT]; static uint32_t scr[SWEEP_MAX_BINS];
+    dsp_init(); vid_init(&v, pic); v.bb = bb;
     static tx_t C[][5] = {
         {{VIDEO, 5780, 25}},
         {{VIDEO, 5917, 15}, {WIFI, 5745, 35}, {CW, 5850, 30}},

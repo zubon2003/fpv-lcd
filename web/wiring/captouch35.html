@@ -165,8 +165,8 @@ code { font-family: var(--font-mono); font-size: .92em; }
           <text class="ts" x="130" y="80" text-anchor="middle">タッチのリセット</text>
           <rect class="box" x="50" y="127" width="160" height="30" rx="6" stroke="var(--w-i2c)"/>
           <text class="lbl" x="130" y="147" text-anchor="middle" fill="var(--w-i2c)">TP_SCL</text>
-          <text class="ts" x="230" y="188" text-anchor="end">使わない（起動用ピン）</text>
-          <text class="ts" x="230" y="230" text-anchor="end">使わない（起動用ピン）</text>
+          <text class="ts" x="230" y="188" text-anchor="end">つながない（起動用・映像）</text>
+          <text class="ts" x="230" y="230" text-anchor="end">つながない（起動用・映像）</text>
           <rect class="box" x="50" y="253" width="160" height="30" rx="6" stroke="var(--w-i2c)"/>
           <text class="lbl" x="130" y="273" text-anchor="middle" fill="var(--w-i2c)">TP_SDA</text>
           <rect class="box" x="50" y="295" width="160" height="30" rx="6" stroke="var(--w-ctl)"/>
@@ -313,7 +313,7 @@ code { font-family: var(--font-mono); font-size: .92em; }
         </tbody>
       </table>
     </div>
-    <p class="note">D2（GPIO25）と D3（GPIO7）は起動モードを決めるピンなので空けておく。D6/D7 は ESP-SDR の UART ですが、液晶版ファームでは使っていません。</p>
+    <p class="note">D2（GPIO25）と D3（GPIO7）は起動モードを決めるピンなので液晶には使わず、映像の簡易表示が受信部の信号の折り返しに使う（出力になる）ので、何もつながないでください。D6/D7 は ESP-SDR の UART ですが、液晶版ファームでは使っていません。</p>
   </section>
 
   <section>

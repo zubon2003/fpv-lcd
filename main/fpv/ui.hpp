@@ -59,7 +59,6 @@ struct UiView {
     float sweeps_per_s = 0;
     int gain = 40;               /* -1 = AGC */
     int snr_db = 18;             /* detection threshold */
-    unsigned rx_errors = 0;
     int bat_mv = 0;                /* 0 unknown, < FPV_BAT_ABSENT_MV: USB */
     int clip_permille = 0;         /* saturated ADC samples: "SAT" on the plot */
     Mode back_mode = MODE_4CH;     /* the group (1CH: where a tap on the readout goes back to) */
@@ -89,9 +88,10 @@ struct SetupView {
     unsigned rx_errors;
     bool rot180;               /* screen and touch turned upside down */
     bool fixed_scale;          /* spectrum axis and waterfall colours fixed */
+    bool half_lines;           /* video: 120 lines (240 off) */
 };
 enum SetupHit : uint8_t {
-    SH_NONE = 0, SH_DONE, SH_ROTATE, SH_SCALE, SH_GAIN_DOWN, SH_GAIN_UP, SH_SNR_DOWN, SH_SNR_UP,
+    SH_NONE = 0, SH_DONE, SH_ROTATE, SH_SCALE, SH_LINES, SH_GAIN_DOWN, SH_GAIN_UP, SH_SNR_DOWN, SH_SNR_UP,
 };
 SetupHit setup_hit(int x, int y);
 /* buttons that repeat while held */

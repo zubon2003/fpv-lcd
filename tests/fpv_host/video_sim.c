@@ -1,8 +1,11 @@
-/* Host test of main/fpv/video.c: a synthetic FM-ATV signal, seen only through triggered 410 us captures.
+/* Host test of main/fpv/video.c: a synthetic FM-ATV signal, read as the
+ * monitor reads the 40 MS/s stream: 819 us blocks of 4-bit I/Q bytes, each
+ * where vid_next asks (or now, if that is gone).
  *   gcc -O3 -w -I../../main/fpv video_sim.c ../../main/fpv/video.c -lm -o video_sim
  *   ./video_sim scene.ppm out.pgm <C/N dB in 20 MHz> <clock ppm> <pal> <inverted> <seconds> <processing us>
- *               <seed> <262-line camera> <offset MHz> <deviation, 1 = 6.7 MHz sync to white>
- * LATE=1: a third of the captures up to 5 ms late (the UI drawing). */
+ *               <seed> <262-line camera> <offset MHz> <deviation, 1 = 6.7 MHz sync to white> [half]
+ * processing us: from a block's end to the next read (the monitor: about 1500).
+ * LATE=1: a third of the reads up to 5 ms late (the UI drawing). AMP: I/Q amplitude of 512. */
 #include "video.h"
 #include <math.h>
 #include <stdio.h>
@@ -37,21 +40,24 @@ int main(int c,char**a){
   /* sim img.ppm out.pgm cnr ppm pal inv seconds proc_us seed 262 offs_mhz dev*/
   FILE*f=fopen(a[1],"rb"); if(fscanf(f,"P6 %d %d 255",&W,&H)!=2)return 1; fgetc(f); img=malloc(3*W*H); if(!fread(img,1,3*W*H,f))return 1; fclose(f);
   double cnr=atof(a[3]); ppm=atof(a[4]); pal=atoi(a[5]); int inv=atoi(a[6]); double dur=atof(a[7]); double proc=atof(a[8]); srand(atoi(a[9])); lines262=atoi(a[10]); double off=atof(a[11]),dev=atof(a[12]);
-  static uint16_t lut[4096]; static int16_t bb[VID_BB]; static uint8_t pic[VID_W*VID_H]; static uint8_t dirty[VID_H]; static vid_t v;
-  static uint32_t iq[VID_IQ_SAMPLES];
-  vid_init(&v,lut,bb,pic,dirty);
+  static int16_t bb[VID_BLOCK]; static uint8_t pic[VID_W*VID_H]; static vid_t v;
+  static uint8_t ring[4*VID_BLOCK+4];             /* the byte before the block, then the block */
+  vid_init(&v,pic); v.bb=bb; v.half=c>13&&atoi(a[13]);
   double now=1e6+(rand()%16000); double t0=now,tl=-1,t1=-1; int caps=0,unl=0; double nstd=pow(10,-cnr/20)/sqrt(2)*sqrt(40./20.);
   int amp=getenv("AMP")?atoi(getenv("AMP")):150; 
   while(now-t0<dur*1e6){
-    int64_t tr=vid_next(&v,(int64_t)(now*10),4000); int64_t us=(tr+9)/10; if(getenv("LATE")&&rand()%3==0) us+=rand()%5000; if(us<now)us=now; double start=us+0.3+0.8*rand()/RAND_MAX; /* trigger jitter */
+    int64_t tr=vid_next(&v,(int64_t)(now*10)); if(getenv("LATE")&&rand()%3==0) tr+=rand()%50000; if(tr<now*10)tr=(int64_t)(now*10);
+    double start=tr/10.0;                         /* the stream's clock is exact: no jitter */
     double ph=6.28*rand()/RAND_MAX,k=1+ppm*1e-6;
-    for(int n=0;n<VID_IQ_SAMPLES;n++){
-      double t=(start+n/40.0)*k; double fr=off-1.0+dev*ire(t)/140*6.7; if(inv)fr=-fr; ph+=6.283185307*fr/40; 
+    for(int n=0;n<4*VID_BLOCK+4;n++){
+      double t=(start+(n-4)/40.0)*k; double fr=off-1.0+dev*ire(t)/140*6.7; if(inv)fr=-fr; ph+=6.283185307*fr/40;
       double i=cos(ph)+nstd*gauss()+.03, q=sin(ph)+nstd*gauss()-.02; int I=(int)lrint(i*amp),Q=-(int)lrint(q*amp);
-      I=I>511?511:I<-512?-512:I;Q=Q>511?511:Q<-512?-512:Q; iq[n]=(I&1023)|((Q&1023)<<10);}
-    vid_feed(&v,us*10,iq,VID_IQ_SAMPLES); caps++;
+      I=I>511?511:I<-512?-512:I;Q=Q>511?511:Q<-512?-512:Q;
+      ring[n]=(uint8_t)(((I>>6)&14)|(((Q>>6)&15)<<4));}   /* the top bits, as the loopback pads carry them */
+    vid_demod_stream(&v,ring,sizeof ring,4,0,VID_BLOCK,VID_BLOCK);
+    caps++; if(v.adj<=VID_ALIAS_ADJ) vid_process(&v,tr,VID_BLOCK);
     if(v.state==VID_LOCKED&&tl<0)tl=(now-t0)/1e6; if(v.pictures==1&&t1<0)t1=(now-t0)/1e6; if(tl>=0&&v.state!=VID_LOCKED)unl++;
-    now=us+410+proc*(1+.3*rand()/RAND_MAX);
+    now=start+4*VID_BLOCK/40.0+proc*(1+.3*rand()/RAND_MAX);
   }
   int nl=0; double e=0; 
   for(int y=0;y<VID_H;y++){int zero=1;for(int x=0;x<VID_W;x++)if(pic[y*VID_W+x])zero=0;nl+=zero;

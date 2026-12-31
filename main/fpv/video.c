@@ -8,7 +8,7 @@
 #define T_NTSC_Q8 162702
 #define T_PAL_Q8 163840
 #define TOL 6                           /* a sync edge this close to the grid fits it */
-#define MAX_PULSES 96                   /* 26 lines and a vertical sync at 10 MS/s */
+#define MAX_PULSES 96                   /* (a block holds 12 lines and their half-line pulses) */
 
 typedef struct { int16_t at, len; } pulse_t;
 
@@ -17,37 +17,42 @@ static int line_q8(const vid_t *v) { return v->pal ? T_PAL_Q8 : T_NTSC_Q8; }
 static int first_row(const vid_t *v) { return v->pal ? 23 : 18; }
 static int active_rows(const vid_t *v) { return v->pal ? 288 : 240; }
 
-void vid_init(vid_t *v, uint16_t *lut, int16_t *bb, uint8_t *pic, volatile uint8_t *dirty) {
-    memset(v, 0, sizeof(*v));
-    v->lut = lut;
-    v->bb = bb;
-    v->pic = pic;
-    v->dirty = dirty;
-    v->rnd = 1;
-    v->decim = VID_DECIM;
-    v->span = 5;
-    for (int q = 0; q < 64; q++)
-        for (int i = 0; i < 64; i++) {
-            /* the upper 6 of the 10 bits, two's complement; complex = I - jQ,
-             * as everywhere in this firmware */
-            double a = atan2(-((q ^ 32) - 31.5), (i ^ 32) - 31.5) / (2.0 * 3.14159265358979323846);
-            lut[(q << 6) | i] = (uint16_t)(int32_t)lround(a * 65536.0);
-        }
-    vid_reset(v);
-}
+/* byte -> phase (65536 = one turn) */
+static uint16_t s_lut8[256];
 
-void vid_set_decim(vid_t *v, int decim, unsigned n) {
-    v->decim = decim == 1 || decim == 2 ? decim : 4;
-    /* lines whose sync and whole picture part are surely inside: the capture
-     * starts a quarter line (15.9 us) before a sync */
-    int nbb = (int)(n / (unsigned)v->decim), s = (nbb - 159 - 635) * 10 / 6355;
-    v->span = s < 1 ? 1 : s;
-    vid_search(v);
+/* The hot loops in IRAM, their table in internal RAM. */
+#ifdef ESP_PLATFORM
+#include "esp_attr.h"
+#define VID_HOT IRAM_ATTR
+#define VID_DRAM DRAM_ATTR
+#else
+#define VID_HOT
+#define VID_DRAM
+#endif
+
+void vid_init(vid_t *v, uint8_t *pic) {
+    memset(v, 0, sizeof(*v));
+    v->pic = pic;
+    v->rnd = 1;
+    /* I = bits 0..3 (bit 0 is always 0: steps of 2), Q = bits 4..7, two's
+     * complement, the middles of their steps; complex = I - jQ, as
+     * everywhere in this firmware */
+    for (int b = 0; b < 256; b++) {
+        double i = (double)(((b & 15) ^ 8) - 8) + 1.0, q = (double)(((b >> 4) ^ 8) - 8) + 0.5;
+        double a = atan2(-q, i) / (2.0 * 3.14159265358979323846);
+        s_lut8[b] = (uint16_t)(int32_t)lround(a * 65536.0);
+    }
+    vid_reset(v);
 }
 
 static void start_pass(vid_t *v) {
     memset(v->got, 0, sizeof(v->got));
     v->left = VID_H;
+    v->pass_on = false;
+    if (v->half) {                              /* the odd rows come with the even ones */
+        for (int r = 1; r < VID_H; r += 2) v->got[r] = 2;
+        v->left = VID_H / 2;
+    }
 }
 
 static void lose(vid_t *v) {
@@ -76,56 +81,47 @@ int vid_offset_mhz(const vid_t *v) {
 void vid_reset(vid_t *v) {
     vid_search(v);
     memset(v->pic, 0, VID_W * VID_H);
-    for (int y = 0; y < VID_H; y++) v->dirty[y] = 1;
+    v->frame_done = 1;
 }
 
 /* ------------------------------------------------------------ demodulator */
-static inline int32_t iq_i(uint32_t w) { return (int32_t)(w << 22) >> 22; }
-static inline int32_t iq_q(uint32_t w) { return (int32_t)(w << 12) >> 22; }
-
-/* Phase steps, summed over decim samples: frequency at 10 MS/s. */
-static void demod(vid_t *v, const uint32_t *iq, int nbb) {
-    uint32_t sum = 0, clip = 0, cnt = 0;
-    const int dec = v->decim;
-    for (int k = 0; k < nbb * dec; k += 16, cnt++) {
-        int32_t a = abs(iq_i(iq[k])), b = abs(iq_q(iq[k]));
-        sum += (uint32_t)(a + b);
-        clip += a >= 510 || b >= 510;
-    }
-    v->level = (int)(sum / (2 * cnt));
-    v->clip_permille = (int)(clip * 1000 / cnt);
-    /* The upper 6 bits of I and Q are enough for the phase, as long as the
-     * gain keeps the level up (the caller's job). */
-    const uint16_t *lut = v->lut;
+/* Four bytes per 0.1 us. */
+VID_HOT void vid_demod_stream(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, int k0, int k1, int nbb) {
+    static VID_DRAM const uint8_t mag[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1};   /* |x| of a nibble, roughly */
+    if (k0 == 0) v->ds_sum = v->ds_clip = v->ds_cnt = v->ds_adj = 0;
+    uint32_t sum = v->ds_sum, clip = v->ds_clip, cnt = v->ds_cnt, adj = v->ds_adj;
+    const uint16_t *lut = s_lut8;
     int16_t *out = v->bb;
-    uint32_t prev = 0;
     const int inv = v->inverted ? -1 : 1;
-#define STEP(j) p = lut[((iq[j] >> 4) & 63) | ((iq[j] >> 8) & 0xFC0)]; s += (int16_t)(p - prev); prev = p
-    if (dec == 4) {
-        for (int k = 0; k < nbb; k++, iq += 4) {
-            int32_t s = 0;
-            uint32_t p;
-            STEP(0); STEP(1); STEP(2); STEP(3);
-            out[k] = (int16_t)((s >> 4) * inv);
+    unsigned at = (off + 4u * (unsigned)k0) % size;
+    uint32_t prev = lut[ring[(at + size - 1) % size]];
+    for (int k = k0; k < k1; k++) {
+        const uint8_t *s = ring + at;
+        const uint32_t wd = *(const uint32_t *)s;   /* (off and size are multiples of 4) */
+        /* The phase steps add up to the last minus the first: every other
+         * sample is enough to unwrap them (to 10 MHz either way) */
+        uint32_t p1 = lut[(wd >> 8) & 255], p3 = lut[wd >> 24];
+        int32_t d = (int16_t)(p1 - prev) + (int16_t)(p3 - p1);
+        prev = p3;
+        out[k] = (int16_t)((d >> 4) * inv);
+        if ((k & 3) == 0) {
+            adj += (uint32_t)abs((int16_t)(p1 - lut[wd & 255]));
+            uint8_t b = s[0];
+            unsigned a = mag[b & 15], q = mag[b >> 4];
+            sum += a + q;
+            clip += a >= 7 || q >= 7;
+            cnt++;
         }
-    } else if (dec == 2) {
-        for (int k = 0; k < nbb; k++, iq += 2) {
-            int32_t s = 0;
-            uint32_t p;
-            STEP(0); STEP(1);
-            out[k] = (int16_t)((s >> 4) * inv);
-        }
-    } else {
-        /* one step per 0.1 us: it wraps past +-5 MHz from the tuned frequency */
-        for (int k = 0; k < nbb; k++, iq++) {
-            int32_t s = 0;
-            uint32_t p;
-            STEP(0);
-            out[k] = (int16_t)((s >> 4) * inv);
-        }
+        at += 4;
+        if (at >= size) at -= size;
     }
-#undef STEP
-    out[0] = out[1];                    /* no sample before the first one */
+    if (k0 == 0) out[0] = out[1];
+    v->ds_sum = sum, v->ds_clip = clip, v->ds_cnt = cnt, v->ds_adj = adj;
+    if (k1 < nbb) return;
+    /* in ten-bit ADC units: a nibble step is 64 */
+    v->level = cnt ? (int)(sum * 64 / (2 * cnt)) : 0;
+    v->clip_permille = cnt ? (int)(clip * 1000 / cnt) : 0;
+    v->adj = cnt ? (int)(adj / cnt) : 0;
 }
 
 /* FM: the level only has to be somewhere sensible, so the band is wide (9 dB)
@@ -140,7 +136,7 @@ int vid_gain(const vid_t *v, int gain, int gain_max) {
 
 /* ------------------------------------------------------------------- sync */
 /* Lowest level held for 3.2 us: the sync tip. */
-static int32_t find_tip(const int16_t *x, int n) {
+static VID_HOT int32_t find_tip(const int16_t *x, int n) {
     int32_t s = 0, best;
     for (int k = 0; k < 32; k++) s += x[k];
     best = s;
@@ -151,9 +147,9 @@ static int32_t find_tip(const int16_t *x, int n) {
     return best / 32;
 }
 
-/* Runs below thr of the 0.8 us mean. Runs cut by the capture's ends count
+/* Runs below thr of the 0.8 us mean. Runs cut by the block's ends count
  * with at < 0 or an end past n, so their length is not trusted. */
-static int find_pulses(const int16_t *x, int n, int32_t thr, pulse_t *p) {
+static VID_HOT int find_pulses(const int16_t *x, int n, int32_t thr, pulse_t *p) {
     int np = 0, start = -1;
     int32_t s = 0, thr8 = thr * 8;
     for (int k = 0; k < 8; k++) s += x[k];
@@ -256,6 +252,32 @@ static int row_at(const vid_t *v, int64_t t) {
     return (int)((in + line_q8(v) / 4) / line_q8(v));
 }
 
+/* 240 lines: the odd field. The even one is half a line lower and 1/60 s
+ * later: mixed into the same rows it leaves combs behind anything that moves,
+ * so it only fills rows the odd fields have not given in VID_FILL_T.
+ * 120 lines: rows in pairs, from any of the four lines (two in each field). */
+#define VID_FILL_T 2500000                      /* 250 ms */
+static int field_even(const vid_t *v, int64_t t) { return (int)((v->par ^ fields_to(v, t)) & 1); }
+static bool filling(const vid_t *v, int64_t t) { return v->pass_on && t - v->pass_t0 > VID_FILL_T; }
+
+/* Which field is odd: its vertical sync starts with a line, the even one's
+ * half a line into one. From a block's line syncs (phase, in its samples)
+ * against the field start the reference predicts; three blocks in a row
+ * must disagree before it changes, and the pass starts over. */
+static void check_parity(vid_t *v, int64_t t, int phase) {
+    const int t_q8 = line_q8(v);
+    const int64_t f = fields_to(v, t + phase);
+    int64_t d = (v->v_time * 256 + f * v->field_q8 - (t + phase) * 256) % t_q8;
+    if (d < 0) d += t_q8;
+    const bool odd = d < t_q8 / 4 || d > t_q8 * 3 / 4;   /* the field starts with a line */
+    const int par = (int)(f & 1) ^ (odd ? 0 : 1);
+    if (par == v->par) { v->par_vote = 0; return; }
+    if (++v->par_vote < 3) return;
+    v->par = par;
+    v->par_vote = 0;
+    if (!v->half) start_pass(v);                /* (120: either field will do) */
+}
+
 /* Field line -> row of the picture, or -1. */
 static int pic_row(const vid_t *v, int line) {
     int r = line - first_row(v);
@@ -264,63 +286,67 @@ static int pic_row(const vid_t *v, int line) {
     return r % 6 == 5 ? -1 : r / 6 * 5 + r % 6;
 }
 
-int64_t vid_next(vid_t *v, int64_t now, int lead) {
-    int64_t t0 = now + lead;
+int64_t vid_next(vid_t *v, int64_t now) {
     v->aim_v = false;
     if (v->state != VID_LOCKED) {
         /* search: any time will do, but not in step with the fields */
         v->rnd = v->rnd * 1103515245u + 12345u;
-        return t0 + ((v->rnd >> 16) & 2047);
+        return now + ((v->rnd >> 16) & 2047);
     }
     if (now >= v->v_check) {
-        int64_t f = fields_to(v, t0 + 1100) + 1;
+        int64_t f = fields_to(v, now + 1100) + 1;
         v->aim_v = true;
         v->aim_t = v->v_time + ((f * v->field_q8) >> 8) - 1100;  /* the sync well inside */
         return v->aim_t;
     }
-    /* The first moment within a field from which enough missing lines follow. */
+    /* The first line from now on whose row is missing, in a field that may
+     * give it. */
     const int t_q8 = line_q8(v), lines = (int)(v->field_q8 / t_q8);
-    int64_t base = v->v_time * 256 + fields_to(v, t0) * v->field_q8;
-    int l0 = (int)((t0 * 256 - base) / t_q8) + 1, best = -1, best_n = 0;
-    const int span = v->span;
-    int want = v->left < span ? v->left : span;
-    for (int k = 0; k < lines; k++) {
-        int c = 0;
-        for (int j = 0; j < span; j++) {
-            int l = l0 + k + j;
-            if (l >= lines) l -= lines;
-            int r = pic_row(v, l);
-            if (r >= 0 && !v->got[r]) c++;
-        }
-        if (c > best_n) { best_n = c; best = k; if (c >= want) break; }
+    const int64_t f0 = fields_to(v, now);
+    int64_t base = v->v_time * 256 + f0 * v->field_q8;
+    int l0 = (int)((now * 256 - base) / t_q8) + 1;
+    const bool any_field = v->half || filling(v, now);
+    if (!any_field && ((v->par ^ f0) & 1)) { base += v->field_q8; l0 = 0; }   /* the odd field is the next one */
+    int k = 0;
+    for (; k < lines; k++) {
+        int l = l0 + k;
+        if (l >= lines) l -= lines;
+        int r = pic_row(v, l);
+        if (v->half && r >= 0) r &= ~1;
+        if (r >= 0 && !v->got[r]) break;
     }
-    if (best < 0) best = 0;
-    int l = l0 + best;
-    if (l >= lines) { l -= lines; base += v->field_q8; }
+    if (k == lines) k = 0;
+    int l = l0 + k;
+    if (l >= lines) { l -= lines; base += (any_field ? 1 : 2) * v->field_q8; }   /* (240: the even one between) */
     /* a quarter line early: the first sync is inside in both fields */
     return (base + (int64_t)l * t_q8 - t_q8 / 4) >> 8;
 }
 
 /* ---------------------------------------------------------------- picture */
-static void draw_line(vid_t *v, int at, int row) {
+static VID_HOT void draw_line(vid_t *v, int at, int row) {
     /* 52 us from 9.4 us (PAL 10.5) after the sync's edge */
     int a = at + (v->pal ? 105 : 94);
     const int16_t *x = v->bb + a;
-    uint8_t *o = v->pic + row * VID_W;
+    uint32_t *o = (uint32_t *)(v->pic + row * VID_W);   /* (4-byte aligned: VID_W % 4 == 0) */
     /* white is 2.5 sync depths above blanking (100 : 40 IRE); three samples
      * are summed: a zero at 3.3 MHz, against the colour subcarrier */
     int32_t g = (255 << 14) / (v->depth * 5 / 2 * 3), b3 = v->blank * 3;
     uint32_t pos = 0;
     const uint32_t step = (520u << 16) / VID_W;
-    for (int k = 0; k < VID_W; k++, pos += step) {
-        const int16_t *s = x + (pos >> 16);
-        int32_t y = (s[-1] + s[0] + s[1] - b3);
-        if (y > 24000) y = 24000;
-        if (y < 0) y = 0;
-        y = (y * g) >> 14;
-        o[k] = (uint8_t)(y > 255 ? 255 : y);
+    /* four pixels a store: the picture is in PSRAM */
+    for (int k = 0; k < VID_W / 4; k++) {
+        uint32_t w4 = 0;
+        for (int j = 0; j < 4; j++, pos += step) {
+            const int16_t *s = x + (pos >> 16);
+            int32_t y = (s[-1] + s[0] + s[1] - b3);
+            if (y > 24000) y = 24000;
+            if (y < 0) y = 0;
+            y = (y * g) >> 14;
+            w4 |= (uint32_t)(y > 255 ? 255 : y) << (8 * j);
+        }
+        o[k] = w4;
+        if (v->half) o[k + VID_W / 4] = w4;     /* the pair's second row */
     }
-    v->dirty[row] = 1;
 }
 
 static void on_vsync(vid_t *v, int64_t at) {
@@ -330,11 +356,13 @@ static void on_vsync(vid_t *v, int64_t at) {
         v->v_step = 1;
         v->v_miss = 0;
         v->state = VID_LOCKED;
+        v->par = 0;
         start_pass(v);
     } else {
         /* the reference moves to this sync; the period from the time between */
         int64_t f = fields_to(v, at + v->field_q8 / 512);
         if (f > 0) v->field_q8 = (at - v->v_time) * 256 / f;
+        v->par ^= (int)(f & 1);                     /* the same field shown */
         v->v_time = at;
         v->v_miss = 0;
         if (v->v_step < 32) v->v_step *= 2;
@@ -342,18 +370,26 @@ static void on_vsync(vid_t *v, int64_t at) {
     v->v_check = at + ((v->v_step * v->field_q8) >> 8) - 3000;
 }
 
-void vid_feed(vid_t *v, int64_t t, const uint32_t *iq, unsigned n) {
-    const int nmax = v->decim == 4 ? VID_BB : VID_BB_MAX;
-    const int nbb = (int)(n / (unsigned)v->decim) > nmax ? nmax : (int)(n / (unsigned)v->decim);
+void vid_process(vid_t *v, int64_t t, int nbb) {
     pulse_t p[MAX_PULSES];
-    demod(v, iq, nbb);
     const int16_t *x = v->bb;
 
-    int32_t tip = find_tip(x, nbb);
+    /* Locked, between looks at the vertical sync: the first lines are
+     * enough for the horizontal phase (the line period is known; 4 lines on
+     * it is off by less than a pixel), and the search is the costly part. */
+    const int nsrch = v->state == VID_LOCKED && !v->aim_v && v->depth && nbb > 2700 ? 2700 : nbb;
+    int32_t tip = find_tip(x, nsrch);
     int32_t thr = tip + (v->depth ? v->depth / 2 : VID_LSB_PER_MHZ * 6 / 10);
-    int np = find_pulses(x, nbb, thr, p);
+    int np = find_pulses(x, nsrch, thr, p);
     int phase = 0, phase_p = 0;
     int fit = fit_grid(p, np, T_NTSC_Q8, &phase), fit_p = fit_grid(p, np, T_PAL_Q8, &phase_p);
+    if (fit < 3 && nsrch < nbb) {               /* (the vertical blanking, say): all of it */
+        tip = find_tip(x, nbb);
+        thr = tip + v->depth / 2;
+        np = find_pulses(x, nbb, thr, p);
+        fit = fit_grid(p, np, T_NTSC_Q8, &phase);
+        fit_p = fit_grid(p, np, T_PAL_Q8, &phase_p);
+    }
     bool pal = v->state == VID_LOCKED ? v->pal : fit_p != fit ? fit_p > fit : v->pal;
     if (pal) { fit = fit_p; phase = phase_p; }
     if (fit >= 3 && !porches_match(x, nbb, phase, pal ? T_PAL_Q8 : T_NTSC_Q8)) fit = 0;
@@ -413,7 +449,7 @@ void vid_feed(vid_t *v, int64_t t, const uint32_t *iq, unsigned n) {
             on_vsync(v, t + vs);
         } else {
             v->v_check = t + 5000;                  /* look again in the next field */
-            if (t - v->aim_t < 1000 && ++v->v_miss >= 8) lose(v);   /* a late capture proves nothing */
+            if (t - v->aim_t < 1000 && ++v->v_miss >= 8) lose(v);   /* a late block proves nothing */
         }
         return;
     }
@@ -424,17 +460,30 @@ void vid_feed(vid_t *v, int64_t t, const uint32_t *iq, unsigned n) {
         if (v->mean_n < 1000 && whole <= nbb) { v->mean_sum += mean(x, 0, whole); v->mean_n++; }
         int first = phase * 256 % t_q8;
         if (first < 0) first += t_q8;
+        if (!has_v) check_parity(v, t, phase);
         for (int32_t q = first; (q >> 8) + 635 < nbb; q += t_q8) {
             int at = q >> 8;
             int r = pic_row(v, row_at(v, t + at));
             if (r < 0) continue;
+            /* got: 2 drawn (120: any line; 240: odd field), 1 filled from the even field */
+            int mark = 2;
+            if (v->half) r &= ~1;
+            else if (field_even(v, t + at)) {
+                if (v->got[r] || !filling(v, t + at)) continue;
+                mark = 1;
+            }
             draw_line(v, at, r);
+            if (!v->pass_on) { v->pass_on = true; v->pass_t0 = t + at; }
+            if (!v->got[r]) v->left--;
+            v->got[r] = (uint8_t)mark;
         }
     }
-    /* tried, seen or not: weak lines keep their old content */
-    for (int k = 0; k < v->span; k++) {
-        int r = pic_row(v, row_at(v, t + 159 + ((k * t_q8) >> 8)));
-        if (r >= 0 && !v->got[r]) { v->got[r] = 1; v->left--; }
+    /* a picture not complete in half a second is shown as it is */
+    if (v->pass_on && t - v->pass_t0 > 5000000) v->left = 0;
+    if (v->left <= 0) {
+        v->pass_ms = (int)((t + nbb - v->pass_t0) / 10000);
+        v->pictures++;
+        v->frame_done = 1;
+        start_pass(v);
     }
-    if (v->left <= 0) { v->pictures++; start_pass(v); }
 }
