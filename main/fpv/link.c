@@ -88,6 +88,12 @@ fpv_cmd_kind_t fpv_parse(const char *line, const char *const *single, int nsingl
             return bad(c, "WIFI <1..14|36..177> [50..10000 ms]");
         return c->kind = FC_WIFI;
     }
+    if (!strcmp(w, "VLINES")) {
+        if (!strcmp(a, "120")) c->ival = 1;
+        else if (!strcmp(a, "240")) c->ival = 0;
+        else return bad(c, "VLINES 120|240");
+        return c->kind = FC_VLINES;
+    }
     if (!strcmp(w, "VRATE")) {
         char m[24];
         word(p, m, sizeof(m));

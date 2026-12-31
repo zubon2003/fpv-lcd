@@ -148,14 +148,15 @@ Hit hit_test(const UiView &v, int x, int y) {
 /* Setup layout: title row, then GAIN / DETECT / INFO / SCREEN rows. */
 constexpr int SU_TITLE_H = SY(40), SU_ROW_Y = SY(44), SU_ROW_PITCH = SY(49), SU_ROW_H = SY(45);
 constexpr int SU_COL0 = SX(62), SU_STEP_W = SX(64);
-constexpr int SU_ROT_X1 = SU_COL0 + SX(128), SU_DONE_X0 = SX(226);   /* ROTATE 180 */
-constexpr int SU_SCALE_X0 = SU_ROT_X1 + SX(8);                        /* FIXED SCALE .. right edge */
+constexpr int SU_ROT_X1 = SU_COL0 + SX(82), SU_DONE_X0 = SX(226);    /* ROTATE 180 */
+constexpr int SU_SCALE_X0 = SU_ROT_X1 + SX(5), SU_SCALE_X1 = SU_SCALE_X0 + SX(85);   /* FIXED SCALE */
+constexpr int SU_LINES_X0 = SU_SCALE_X1 + SX(5);                      /* 120 LINES .. right edge */
 
 SetupHit setup_hit(int x, int y) {
     if (y < SU_TITLE_H) return x >= SU_DONE_X0 ? SH_DONE : SH_NONE;
     int row = (y - SU_ROW_Y + 2) / SU_ROW_PITCH;
     if (y < SU_ROW_Y - 2 || row > 3 || x < SU_COL0 - 2) return SH_NONE;
-    if (row == 3) return x < SU_ROT_X1 + SX(4) ? SH_ROTATE : x >= SU_SCALE_X0 - SX(4) ? SH_SCALE : SH_NONE;
+    if (row == 3) return x < SU_ROT_X1 + SX(2) ? SH_ROTATE : x < SU_SCALE_X1 + SX(2) ? SH_SCALE : SH_LINES;
     if (row == 2) return SH_NONE;
     bool left = x < SU_COL0 + SU_STEP_W + SX(4), right = x >= SCR_W - SU_STEP_W - SX(4);
     if (!left && !right) return SH_NONE;
@@ -685,12 +686,13 @@ void Renderer::draw_setup(const SetupView &sv) {
         }
         d.drawString(b, SU_COL0, y0 + SY(24));
     }
-    /* SCREEN: upside down, fixed vertical scale */
+    /* SCREEN: upside down, fixed vertical scale, video lines */
     label(3, "SCREEN");
     {
         int y0 = SU_ROW_Y + 3 * SU_ROW_PITCH;
         box(SU_COL0, y0, SU_ROT_X1, y0 + SU_ROW_H, "ROTATE 180", sv.rot180, F_M);
-        box(SU_SCALE_X0, y0, SCR_W - 1, y0 + SU_ROW_H, "FIXED SCALE", sv.fixed_scale, F_M);
+        box(SU_SCALE_X0, y0, SU_SCALE_X1, y0 + SU_ROW_H, "FIXED SCALE", sv.fixed_scale, F_M);
+        box(SU_LINES_X0, y0, SCR_W - 1, y0 + SU_ROW_H, "120 LINES", sv.half_lines, F_M);
     }
     d.endWrite();
 }

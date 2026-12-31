@@ -307,14 +307,7 @@ void sdr_hw_gain(int index) {
 }
 int sdr_hw_gain_max(void) { return (int)gain_max(); }
 #if CONFIG_IDF_TARGET_ESP32C5
-/* A short stock capture first: it sets up the ADC, the packing and the clocks
- * the stream reads (without it the samples sometimes stay still). */
-const char *sdr_hw_stream_start(unsigned lane) {
-    if (iqr.on) return 0;
-    unsigned us;
-    if (!acquire_iq(256, 1, &us)) return "seed capture";
-    return iqr_start(lane, 0);
-}
+const char *sdr_hw_stream_start(unsigned lane) { return iqr_start(lane, 0); }
 uint64_t sdr_hw_stream_written(void) { return iqr_written(); }
 const uint8_t *sdr_hw_stream_ring(unsigned *size) { *size = IQR_RING_BYTES; return (const uint8_t *)IQ_BUFFER; }
 void sdr_hw_stream_stop(void) { iqr_stop(); }

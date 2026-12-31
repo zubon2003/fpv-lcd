@@ -142,6 +142,7 @@ struct Settings {
     uint8_t rot180 = 0;                 /* screen and touch upside down (added later: older blobs lack it) */
     uint8_t fixed_scale = 0;            /* spectrum axis and waterfall colours fixed (FPV_FIXED_*_DB) */
     uint8_t autoscan = 0;               /* video page: AUTO */
+    uint8_t half_lines = 0;             /* video page: 120 lines, from both fields (else 240, one field) */
 };
 constexpr size_t SETTINGS_V3_SIZE = offsetof(Settings, rot180);
 constexpr uint8_t SINGLE_ON = 0x80;
@@ -295,7 +296,13 @@ static uint32_t s_vs_feeds, s_vs_late, s_vs_wait_us;   /* the stream: feeds, too
 static uint32_t s_vs_feed_us, s_vs_demod_us;               /* the stream: time decoding */
 static uint32_t s_vs_cut;                                  /* blocks cut short */
 static uint32_t s_vs_alias;                                /* blocks of the next channel (VID_ALIAS_ADJ) */
-static uint32_t s_vs_stuck;                                /* restarts: the stream's samples did not move */
+/* Whole pictures only: video.c draws into s_vid->pic; when a picture is
+ * complete the receiver copies it here, and the UI shows this one. Single
+ * core: the flags hand it over (the UI, higher priority, skips while a copy
+ * runs; the receiver does not copy while the UI draws). */
+static uint8_t *s_vid_front;
+static UBaseType_t s_rx_prio;                /* the receiver's own priority (run_video) */
+static volatile uint8_t s_vid_copying, s_ui_drawing, s_frame_new;
 static volatile bool s_video_hold;          /* the picture is frozen: no scan either */
 static vid_t *s_vid;                        /* allocated the first time */
 static volatile bool s_shutdown;            /* receiver -> UI: battery low */
@@ -707,6 +714,11 @@ static void fpv_command(const char *line, const sweep_plan_t &plan, int gain) {
         snprintf(r, sizeof(r), "OK rate=%d bw=%d\n", vid_rate_msps(c.ival), (int)s_vid_bw);
         link_reply(r);
         return;
+    case FC_VLINES:
+        s_set.half_lines = (uint8_t)c.ival;
+        settings_save();
+        link_reply("OK\n");
+        return;
     case FC_IQRING:
         iq_ring_reply(c);
         return;
@@ -717,14 +729,14 @@ static void fpv_command(const char *line, const sweep_plan_t &plan, int gain) {
     case FC_VIDEOSTATE:
         if (!s_vid || !s_video_mhz) { link_reply("VIDEO mhz=0\n"); return; }
         snprintf(r, sizeof(r),
-                 "VIDEO mhz=%d sync=%d std=%s inv=%d pictures=%u depth_khz=%d field_us=%d level=%d clip=%d gain=%d auto=%d scan=%d rate=%d bw=%d span=%d stream=%d feeds=%lu late=%lu wait_ms=%lu feed_ms=%lu demod_ms=%lu cut=%lu alias=%lu adj=%d stuck=%lu\n",
+                 "VIDEO mhz=%d sync=%d std=%s inv=%d pictures=%u depth_khz=%d field_us=%d level=%d clip=%d gain=%d auto=%d scan=%d rate=%d bw=%d span=%d stream=%d feeds=%lu late=%lu wait_ms=%lu feed_ms=%lu demod_ms=%lu cut=%lu alias=%lu adj=%d lines=%d flips=%lu pass_ms=%d stale=%d fill=%d\n",
                  (int)s_video_mhz, (int)s_vid->state, s_vid->pal ? "PAL" : "NTSC", s_vid->inverted ? 1 : 0,
                  s_vid->pictures, (int)(s_vid->depth * 1000 / VID_LSB_PER_MHZ), (int)(s_vid->field_q8 / 2560),
                  s_vid->level, s_vid->clip_permille, gain, s_set.autoscan ? 1 : 0, (int)s_video_scan,
                  vid_rate_msps(s_vid_rate), (int)s_vid_bw, s_vid->span, s_vid_rate == VID_RATE_STREAM ? 1 : 0,
                  (unsigned long)s_vs_feeds, (unsigned long)s_vs_late, (unsigned long)(s_vs_wait_us / 1000),
                  (unsigned long)(s_vs_feed_us / 1000), (unsigned long)(s_vs_demod_us / 1000),
-                 (unsigned long)s_vs_cut, (unsigned long)s_vs_alias, s_vid->adj, (unsigned long)s_vs_stuck);
+                 (unsigned long)s_vs_cut, (unsigned long)s_vs_alias, s_vid->adj, s_vid->half ? 120 : 240, (unsigned long)s_vid->par_flips, s_vid->pass_ms, s_vid->pass_stale, s_vid->pass_fill);
         link_reply(r);
         return;
     case FC_WIFICHECK:
@@ -819,6 +831,15 @@ static void video_tune(VideoRx &r, int mhz) {
     sdr_hw_gain(r.gain);
 }
 
+static void video_present() {
+    if (!s_vid->frame_done || !s_vid_front || s_ui_drawing) return;
+    s_vid_copying = 1;
+    memcpy(s_vid_front, s_vid->pic, VID_W * VID_H);
+    s_vid_copying = 0;
+    s_vid->frame_done = 0;
+    s_frame_new = 1;
+}
+
 /* The stream: wait for the stretch video.c asks for, then demodulate it
  * straight from the ring. Times are ticks of 0.1 us = 4 bytes of the stream,
  * counted from the stream's start (on the esp_timer clock across restarts). */
@@ -838,11 +859,12 @@ static void video_step_stream(VideoRx &r) {
     if (at < (int64_t)(w / 4)) at = (int64_t)(w / 4);   /* gone already: now */
     const uint64_t s0 = (uint64_t)at * 4;
     int64_t t_wait = esp_timer_get_time();
-    /* Above the UI task until the block is done, the sleep included: it
-     * would otherwise draw on past the block's start, longer than the ring
-     * lasts (1.2 ms). */
-    UBaseType_t prio = uxTaskPriorityGet(nullptr);
-    vTaskPrioritySet(nullptr, FPV_UI_PRIO + 1);
+    /* Locked: above the UI task (a block must be read before the ring comes
+     * round, and the reads go on back to back; the UI draws while the
+     * receiver sleeps through the field not shown). Searching, reads come
+     * one after another without sleeping: below it, so the UI and the idle
+     * task run. */
+    vTaskPrioritySet(nullptr, s_vid->state == VID_LOCKED ? FPV_UI_PRIO + 1 : s_rx_prio);
     while (s0 + 4032 > w && s0 + 4032 - w > 80000) {   /* more than 2 ms to go: sleep */
         vTaskDelay(1);
         w = sdr_hw_stream_written();
@@ -879,21 +901,10 @@ static void video_step_stream(VideoRx &r) {
         s_vs_cut++;
         if (k < 2048) {                          /* too little to be worth it */
             s_vid->bb = psram_bb;
-            vTaskPrioritySet(nullptr, prio);
             s_vs_late++;
             return;
         }
         vid_demod8_part(s_vid, ring, size, off, k, k, k);   /* the level of what is kept */
-    }
-    if (s_vid->adj == 0) {
-        /* Not one step in 8192 samples: no signal or noise does that. Seen
-         * sometimes on the first start after a retune; starting again (the
-         * receiver is prepared again) brings the samples back. */
-        s_vs_stuck++;
-        s_vid->bb = psram_bb;
-        vTaskPrioritySet(nullptr, prio);
-        sdr_hw_stream_stop();
-        return;
     }
     if (s_vid->adj > VID_ALIAS_ADJ) {
         /* the next channel's picture, folded onto this one: no sync here, so
@@ -901,13 +912,11 @@ static void video_step_stream(VideoRx &r) {
         s_vs_alias++;
         if (s_vid->state != VID_NO_SYNC) vid_search(s_vid);
         s_vid->bb = psram_bb;
-        vTaskPrioritySet(nullptr, prio);
         return;
     }
     vid_process(s_vid, base + at, k);
     s_vid->bb = psram_bb;
     s_vs_feed_us += (uint32_t)(esp_timer_get_time() - t_feed);
-    vTaskPrioritySet(nullptr, prio);
     s_vs_feeds++;
     if (r.n & (s_vid->state == VID_LOCKED ? 7 : 3)) return;
     int g = vid_gain(s_vid, r.gain, r.gmax);
@@ -921,8 +930,17 @@ static void video_step_stream(VideoRx &r) {
 }
 
 /* One capture, at the moment video.c asks for. */
+static void video_step_capture(VideoRx &r);
 static void video_step(VideoRx &r) {
-    if (r.rate == VID_RATE_STREAM) { video_step_stream(r); return; }
+    if (r.rate == VID_RATE_STREAM) video_step_stream(r);
+    else {
+        vTaskPrioritySet(nullptr, s_rx_prio);
+        video_step_capture(r);
+    }
+    video_present();
+}
+
+static void video_step_capture(VideoRx &r) {
     if ((++r.n & 15) == 0) vTaskDelay(1);    /* let the idle task run */
     int64_t at = (vid_next(s_vid, esp_timer_get_time() * 10, 5000) + 9) / 10;
     while (at - esp_timer_get_time() > 2500) vTaskDelay(1);
@@ -975,6 +993,7 @@ static const scan_ops_t SCAN_OPS = {
 
 /* AUTO: true when it found a picture and left the receiver on it. */
 static bool video_scan(VideoRx &r) {
+    vTaskPrioritySet(nullptr, s_rx_prio);    /* (the sweep sleeps little) */
     r.asked = s_video_mhz;
     r.mhz = 0;                               /* tune again afterwards */
     vid_reset(s_vid);                        /* black: what was there is gone */
@@ -996,6 +1015,7 @@ static bool video_scan(VideoRx &r) {
 }
 
 static void run_video(const sweep_plan_t &plan) {
+    const UBaseType_t prio = s_rx_prio = uxTaskPriorityGet(nullptr);
     VideoRx r{};
     r.plan = &plan;
     bool settle = false;                     /* found by the scan: centre on it once */
@@ -1006,8 +1026,13 @@ static void run_video(const sweep_plan_t &plan) {
             r.rate = s_vid_rate;
             if (r.rate == VID_RATE_STREAM) vid_set_decim(s_vid, 4, VID_STREAM_SAMPLES);
             else vid_set_decim(s_vid, 4 / (1 << (r.rate - 1)), VID_IQ_SAMPLES);
+            s_vid->greedy = r.rate == VID_RATE_STREAM;
             sdr_hw_stream_stop();
             r.mhz = 0;
+        }
+        if (s_vid->half != (s_set.half_lines != 0)) {   /* SETUP 120 LINES */
+            s_vid->half = s_set.half_lines != 0;
+            vid_reset(s_vid);
         }
         if (want != r.mhz) {
             video_tune(r, want);
@@ -1036,6 +1061,7 @@ static void run_video(const sweep_plan_t &plan) {
         t_ok = esp_timer_get_time();
     }
     sdr_hw_stream_stop();
+    vTaskPrioritySet(nullptr, prio);
     s_video_mhz = 0;
 }
 
@@ -1279,6 +1305,7 @@ static SetupView setup_view() {
     sv.rx_errors = s_rx_errors;
     sv.rot180 = s_edit.rot180;
     sv.fixed_scale = s_edit.fixed_scale;
+    sv.half_lines = s_edit.half_lines;
     return sv;
 }
 
@@ -1300,6 +1327,10 @@ static bool on_setup_hit(SetupHit h) {
         break;
     case SH_SCALE:              /* at once (and saved), like ROTATE 180 */
         s_edit.fixed_scale = s_set.fixed_scale = !s_set.fixed_scale;
+        settings_save();
+        break;
+    case SH_LINES:              /* at once (and saved): the video page follows */
+        s_edit.half_lines = s_set.half_lines = !s_set.half_lines;
         settings_save();
         break;
     case SH_DONE: {
@@ -1659,6 +1690,7 @@ static void ui_task(void *) {
         s_video_mhz = mhz;                   /* the receiver starts */
         s_lcd.fillScreen(TFT_BLACK);
         s_ui.draw_video(video_view(mhz, false, 0));
+        if (s_vid_front) memset(s_vid_front, 0, VID_W * VID_H);
     };
     auto back_to_main = [&](int64_t now) {
         page = PG_MAIN;
@@ -1799,7 +1831,7 @@ static void ui_task(void *) {
             }
             if (h == VH_HOLD) {
                 s_video_hold = video_hold = !video_hold;
-                s_ui.draw_video(video_view(to, video_hold, video_rate));
+                s_ui.draw_video(video_view(to, video_hold, video_rate)); s_frame_new = 1;
             }
             if (h == VH_AUTO) {
                 s_set.autoscan = !s_set.autoscan;
@@ -1808,7 +1840,7 @@ static void ui_task(void *) {
             static uint8_t auto_shown;               /* here, or FPV AUTOSCAN */
             if (auto_shown != s_set.autoscan) {
                 auto_shown = s_set.autoscan;
-                s_ui.draw_video(video_view(to, video_hold, video_rate));
+                s_ui.draw_video(video_view(to, video_hold, video_rate)); s_frame_new = 1;
             }
             unsigned pics = s_vid->pictures;
             if (pics < video_seen) { video_seen = pics; t_vpic = now; }
@@ -1825,7 +1857,17 @@ static void ui_task(void *) {
                 s_ui.draw_video_status(video_view(to, video_hold, video_rate));
             }
             /* the new rows, a few at a time: drawing takes the CPU from the receiver */
-            if (!video_hold) {
+            if (!video_hold && s_vid_front) {
+                /* a whole new picture at once */
+                s_ui_drawing = 1;
+                if (!s_vid_copying && s_frame_new) {
+                    s_frame_new = 0;
+                    s_lcd.startWrite();
+                    for (int y = 0; y < VID_H; y++) s_ui.draw_video_row(s_vid_front + y * VID_W, y);
+                    s_lcd.endWrite();
+                }
+                s_ui_drawing = 0;
+            } else if (!video_hold) {
                 int budget = VID_H;          /* test: every new row at once */
                 s_lcd.startWrite();
                 for (int k = 0; k < VID_H && budget; k++) {
@@ -1991,6 +2033,8 @@ static bool video_alloc() {
         return false;
     }
     vid_init(v, lut, bb, pic, dirty);
+    s_vid_front = (uint8_t *)big_alloc(VID_W * VID_H);   /* (without it, rows as they come) */
+    if (s_vid_front) memset(s_vid_front, 0, VID_W * VID_H);
     s_vid = v;
     return true;
 }

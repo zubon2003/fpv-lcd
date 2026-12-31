@@ -40,6 +40,7 @@ typedef struct {
     int span;                           /* whole lines one capture is counted for */
     uint8_t *pic;                       /* VID_W * VID_H grey */
     volatile uint8_t *dirty;            /* VID_H: row written, not drawn yet */
+    volatile uint8_t frame_done;        /* pic holds a whole new picture (or was cleared): show it */
 
     vid_state_t state;
     bool pal, inverted;
@@ -55,6 +56,16 @@ typedef struct {
 
     /* internal */
     int64_t v_time;                     /* a vertical sync start */
+    int par;                            /* 1: the field at v_time is the even one (240: filler only) */
+    int par_vote;                       /* blocks in a row that measured the other parity */
+    uint32_t par_flips;                 /* debug: times the measured parity changed it */
+    bool pass_on;                       /* a row of this pass is drawn (pass_t0 valid) */
+    bool half;                          /* 120 lines: rows in pairs, from either field */
+    bool greedy;                        /* the stream: the first row still missing, at once (reads cost
+                                         * little; a picture then spans few fields) */
+    int64_t pass_t0;                    /* debug: the first row of this pass, when */
+    int pass_ms, pass_stale, pass_fill;
+    uint32_t prof_us[6];                /* debug: tip+pulses, fits, porches, vsync, levels, draw */            /* debug: the last picture's time spread; rows not drawn in it */
     int64_t field_q8;                   /* field period, ticks * 256 */
     int64_t v_check;                    /* when to look at the sync again */
     int v_step;                         /* fields until the next look */
