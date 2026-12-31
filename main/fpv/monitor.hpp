@@ -127,6 +127,19 @@ void run_video(const sweep_plan_t &plan);
 /* FPV VIDEO? */
 void video_state_reply(int gain);
 
+/* ---- channel_list.cpp */
+/* UI -> receiver: the channel list page is open (the receiver sweeps all the
+ * bands); the receiver clears it when the PC takes the radio. */
+extern volatile bool s_chlist_open;
+extern ChannelListView *s_chlist;           /* shared with the UI, under s_lock */
+extern ChannelListView *s_chlist_view, *s_chlist_prev;   /* the UI's: shown, and as drawn before */
+extern volatile uint32_t s_chlist_ver;      /* bumped on every change (under s_lock) */
+extern volatile int s_open_chlist;          /* FPV CHLIST: 1 open, 0 close, -1 nothing asked */
+bool chlist_init();
+void chlist_state_reply();                  /* FPV CHLIST? */
+int chlist_mhz(int i);                      /* the channel's own frequency */
+void run_channel_list();
+
 /* ---- splash.cpp */
 /* The one written from the web page, else the built-in one (logo.h). */
 void draw_splash(lgfx::LovyanGFX &d);

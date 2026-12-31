@@ -293,18 +293,13 @@ void sdr_hw_gain(int index) {
 }
 int sdr_hw_gain_max(void) { return (int)gain_max(); }
 #if CONFIG_IDF_TARGET_ESP32C5
-const char *sdr_hw_stream_start(unsigned lane) { return iqr_start(lane, 0); }
+const char *sdr_hw_stream_start(void) { return iqr_start(); }
 uint64_t sdr_hw_stream_written(void) { return iqr_written(); }
 const uint8_t *sdr_hw_stream_ring(unsigned *size) { *size = IQR_RING_BYTES; return (const uint8_t *)IQ_BUFFER; }
 void sdr_hw_stream_stop(void) { iqr_stop(); }
 void *sdr_hw_stream_spare(unsigned *bytes) { *bytes = IQR_SPARE_BYTES; return IQR_SPARE; }
 bool sdr_hw_stream_on(void) { return iqr.on; }
 int64_t sdr_hw_stream_start_us(void) { return iqr.start; }
-const char *sdr_hw_iq_ring(unsigned mhz, unsigned ms, unsigned lane, unsigned mode, sdr_iq_ring_t *out) {
-    if(!sdr_hw_tune(mhz))return "frequency";
-    if(mode&1u){unsigned us;if(!acquire_iq(256,1,&us))return "seed capture";}
-    return sdr_iq_ring_run(ms, lane, mode, out);
-}
 #endif
 bool sdr_hw_wifi_listen(unsigned channel, unsigned ms, void (*cb)(void *buf, int type)) {
 #if CONFIG_IDF_TARGET_ESP32C5

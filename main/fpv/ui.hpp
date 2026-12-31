@@ -4,6 +4,7 @@
 #pragma once
 #include <stdint.h>
 #include "analysis.h"
+#include "channels.h"
 #include "dsp.h"
 
 #define LGFX_USE_V1
@@ -141,8 +142,8 @@ struct WifiView {
     WifiApInfo ap[WIFI_SCAN_MAX_AP];
 };
 
-constexpr int PICK_NONE = -1, PICK_CLOSE = -2, PICK_RESCAN = -4;
-/* row in GROUP_ORDER (*wifi: its WiFi button), or PICK_CLOSE / PICK_NONE */
+constexpr int PICK_NONE = -1, PICK_CLOSE = -2, PICK_RESCAN = -4, PICK_ALLCH = -5;
+/* row in GROUP_ORDER (*wifi: its WiFi button), or PICK_CLOSE / PICK_ALLCH / PICK_NONE */
 int modes_hit(int x, int y, bool *wifi);
 int wifi_hit(int x, int y);                               /* PICK_CLOSE, PICK_RESCAN */
 
@@ -159,8 +160,18 @@ struct VideoView {
     int gain;                  /* automatic, not SETUP's */
     int clip_permille;
 };
-enum VideoHit : uint8_t { VH_NONE = 0, VH_CLOSE, VH_CH_PREV, VH_CHANNEL, VH_AUTO, VH_HOLD };
+enum VideoHit : uint8_t { VH_NONE = 0, VH_CLOSE, VH_CH_PREV, VH_CHANNEL, VH_LIST, VH_AUTO, VH_HOLD };
 VideoHit video_hit(int x, int y);
+/* Channel list (ALL CH): every channel of the band table, one row per band
+ * (A B E F R L), lit where the receiver's sweep finds a signal on it. */
+constexpr int CHLIST_N = FPV_NUM_BANDS * FPV_CH_PER_BAND;
+struct ChannelListView {
+    uint32_t rounds;           /* sweeps of all the bands so far; 0: none yet */
+    int8_t snr_db[CHLIST_N];   /* signal above the floor; 0: none (grey) */
+    int16_t mhz[CHLIST_N];     /* where the signal is, else the channel's own */
+};
+/* channel index (band * 8 + number - 1), PICK_CLOSE or PICK_NONE */
+int chlist_hit(int x, int y);
 /* the frequency under a tap on the spectrum or waterfall, 0 when it is on neither */
 int plot_mhz(const UiView &v, int x, int y);
 /* the channel (index) under such a tap, -1 when none is near */
@@ -182,6 +193,8 @@ public:
     void draw_setup(const SetupView &s);
     void draw_modes(const ModesView &m);
     void draw_wifi(const WifiView &w);
+    /* prev: the list as drawn (only what changed is drawn again); nullptr: all */
+    void draw_channel_list(const ChannelListView &v, const ChannelListView *prev);
     void draw_video(const VideoView &w);            /* buttons and status */
     void draw_video_status(const VideoView &w);
     void draw_video_row(const uint8_t *grey, int row);

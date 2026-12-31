@@ -18,22 +18,14 @@ int sdr_hw_gain_max(void);
  * pointer stays valid until the next capture. */
 bool sdr_hw_capture(unsigned n, const uint32_t **iq);
 
-/* Continuous IQ test (FPV IQRING, after C5VRX): MODEM_DIAG -> GPIO loopback
- * (GPIO 2,3,4,5,7,25,27) -> PARLIO RX at 40 MHz into a 48 KB cyclic ring,
- * for ms. Each byte: I in bits 0..3 (bit 0 always 0 on this board), Q in
- * bits 4..7, sign on top (C5VRX names them the other way round).
- * lane 0/1/2 = ADC bits {9,8,7,6} / {9,7,6,5} / {9,6,5,4}. NULL: ran, the
- * ring (size bytes) valid until the next capture, valid unbroken bytes from
- * ring[oldest] on (wrapping); else why not. calls: descriptors filled,
- * gaps: times the reader fell behind. */
-typedef struct {
-    const uint8_t *ring;
-    uint32_t size, oldest, valid, bytes, calls, gaps, span_us, heap_used;
-} sdr_iq_ring_t;
-/* The continuous stream for the video page: as above, running until
- * stopped; a tune, a filter change or a capture stops it. The receiver must
- * be tuned first. NULL: running (or already was). */
-const char *sdr_hw_stream_start(unsigned lane);
+/* The continuous stream for the video page (after C5VRX): MODEM_DIAG ->
+ * GPIO loopback (GPIO 2,3,4,5,7,25,27) -> PARLIO RX at 40 MHz into a 48 KB
+ * cyclic ring, running until stopped; a tune, a filter change or a capture
+ * stops it. Each byte: I in bits 0..3 (bit 0 always 0 on this board), Q in
+ * bits 4..7, the top four of the ten ADC bits (C5VRX names them the other
+ * way round). The receiver must be tuned first. NULL: running (or already
+ * was), else why not. */
+const char *sdr_hw_stream_start(void);
 /* Bytes (samples at 40 MS/s) in the ring since the start; call it at least
  * every millisecond or so (laps in between are put back from the clock). */
 uint64_t sdr_hw_stream_written(void);
@@ -46,11 +38,6 @@ void *sdr_hw_stream_spare(unsigned *bytes);
 bool sdr_hw_stream_on(void);
 /* esp_timer time the stream started (byte 0 is about then) */
 int64_t sdr_hw_stream_start_us(void);
-
-/* mode (test) bits: 1 seed with a stock 40 MS/s capture first, 2 keep the
- * dump source / divider, 4 keep the packing (DUMP_FORMAT). lane 10+k puts
- * DIAG k..k+6 on data bits 1..7 (a survey of the lines). */
-const char *sdr_hw_iq_ring(unsigned mhz, unsigned ms, unsigned lane, unsigned mode, sdr_iq_ring_t *out);
 
 /* Receive only: tune the Wi-Fi driver (null mode, promiscuous, never
  * transmits) to a Wi-Fi channel with the hardware AGC and hand every frame
