@@ -94,18 +94,6 @@ fpv_cmd_kind_t fpv_parse(const char *line, const char *const *single, int nsingl
         else return bad(c, "VLINES 120|240");
         return c->kind = FC_VLINES;
     }
-    if (!strcmp(w, "VRATE")) {
-        char m[24];
-        word(p, m, sizeof(m));
-        c->ms = 0;
-        if (!strcmp(a, "40")) c->ival = 1;
-        else if (!strcmp(a, "20")) c->ival = 2;
-        else if (!strcmp(a, "10")) c->ival = 3;
-        else if (!strcmp(a, "STREAM")) c->ival = 4;
-        else return bad(c, "VRATE STREAM|40|20|10 [11..48 MHz]");
-        if (m[0] && (!to_int(m, &c->ms) || c->ms < 11 || c->ms > 48)) return bad(c, "VRATE 40|20|10 [11..48 MHz]");
-        return c->kind = FC_VRATE;
-    }
     if (!strcmp(w, "IQRING")) {   /* test: IQRING <MHz or channel> [ms] [lane] [gain] [mode] */
         const char *e = "IQRING <5000..6000 or a channel> [1..2000 ms] [lane 0..2, 10+k: DIAG k..k+6] [gain] [mode]";
         fpv_channel_t ch;

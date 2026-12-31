@@ -17,10 +17,6 @@ int sdr_hw_gain_max(void);
 /* One 80 MS/s snapshot of n IQ10 words (I bits 0..9, Q bits 10..19). The
  * pointer stays valid until the next capture. */
 bool sdr_hw_capture(unsigned n, const uint32_t **iq);
-/* The same at rate code 1 (40 MS/s), 2 (20) or 3 (10), triggered at esp_timer
- * time at_us (busy-waits with the scheduler stopped: call it at most ~2 ms
- * ahead). *start_us = when it was. */
-bool sdr_hw_capture_at(int64_t at_us, unsigned n, unsigned rate, const uint32_t **iq, int64_t *start_us);
 
 /* Continuous IQ test (FPV IQRING, after C5VRX): MODEM_DIAG -> GPIO loopback
  * -> PARLIO RX at 40 MHz into a ~32 KB cyclic ring, for ms. Each byte: Q in

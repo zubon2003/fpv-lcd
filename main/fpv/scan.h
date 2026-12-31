@@ -19,12 +19,12 @@ typedef struct {
     /* one FPV_SAMPLES capture at 80 MS/s; false: stop the scan. *iq NULL: failed, skip it */
     bool (*hop)(void *ctx, int mhz, const uint32_t **iq);
     void (*tune)(void *ctx, int mhz);   /* for video, from the starting gain */
-    bool (*step)(void *ctx);            /* one capture into the vid_t; false: stop */
+    bool (*step)(void *ctx);            /* one block of the stream into the vid_t; false: stop */
     int64_t (*now_us)(void *ctx);
     void (*status)(void *ctx, int mhz); /* SCAN_SWEEPING, or the MHz being checked */
 } scan_ops_t;
 
-/* sweep: SWEEP_MAX_BINS (may be the vid_t's bb), psd: DSP_NFFT, scratch:
+/* sweep: SWEEP_MAX_BINS, psd: DSP_NFFT, scratch:
  * SWEEP_MAX_BINS. Returns the MHz the receiver is left on, locked, or
  * SCAN_NONE / SCAN_ABORTED. */
 int scan_run(const scan_ops_t *op, void *ctx, vid_t *v, float *sweep, float *psd, uint32_t *scratch);

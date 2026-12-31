@@ -23,7 +23,6 @@
  *   FPV WIFICHECK <4CH|4CH2|4CH3|3CH>   open the LCD's Wi-Fi check of a group
  *   FPV VIDEO <MHz>|OFF          slow monochrome picture of 5000..6000 MHz on the LCD
  *   FPV AUTOSCAN ON|OFF         video page: look for another picture when it is lost
- *   FPV VRATE 40|20|10 [MHz]    video capture rate (MS/s) and analog filter (test)
  *   FPV VLINES 120|240          video lines (SETUP 120 LINES, saved)
  *   FPV VIDEO?                   -> VIDEO mhz=5780 sync=2 std=NTSC inv=0 pictures=12 ...
  *   FPV TOUCH?                   the last touches: TOUCH <ms> <x> <y> <page> <held ms>, then END
@@ -53,7 +52,7 @@ void fpv_encode(const float *lin, int n, uint16_t *out);
 
 typedef enum {
     FC_BAD = -1, FC_NONE = 0, FC_HELLO, FC_STATE, FC_STREAM, FC_MODE, FC_CH, FC_GAIN, FC_SNR, FC_SPAN,
-    FC_NOLCD, FC_LCD, FC_WIFI, FC_WIFICHECK, FC_TOUCHLOG, FC_VIDEO, FC_VIDEOSTATE, FC_AUTOSCAN, FC_VRATE, FC_VLINES, FC_IQRING,
+    FC_NOLCD, FC_LCD, FC_WIFI, FC_WIFICHECK, FC_TOUCHLOG, FC_VIDEO, FC_VIDEOSTATE, FC_AUTOSCAN, FC_VLINES, FC_IQRING,
 } fpv_cmd_kind_t;
 
 typedef struct {
