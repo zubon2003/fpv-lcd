@@ -72,8 +72,10 @@ static void video_tune(VideoRx &r, int mhz) {
     sdr_hw_gain(r.gain);
 }
 
-static void video_present() {
-    if (!s_vid->frame_done || !s_vid_front || s_ui_drawing) return;
+/* Only for the channel the UI wants: after CH< / CH> the old one's last
+ * picture does not come back over the blanked screen. */
+static void video_present(const VideoRx &r) {
+    if (!s_vid->frame_done || !s_vid_front || s_ui_drawing || r.mhz != s_video_mhz) return;
     s_vid_copying = 1;
     memcpy(s_vid_front, s_vid->pic, VID_W * VID_H);
     s_vid_copying = 0;
@@ -140,7 +142,7 @@ static int stream_demod(const uint8_t *ring, unsigned size, uint64_t s0, int nbb
  * picture to the UI if it is complete. */
 static void video_step(VideoRx &r) {
     if ((++r.n & 15) == 0) vTaskDelay(1);    /* let the idle task run */
-    if (!sdr_hw_stream_on() && sdr_hw_stream_start(0)) {
+    if (!sdr_hw_stream_on() && sdr_hw_stream_start()) {
         s_rx_errors++;
         vTaskDelay(10);
         return;
@@ -185,7 +187,7 @@ static void video_step(VideoRx &r) {
     }
     s_vs.busy_us += (uint32_t)(esp_timer_get_time() - t);
     if (level) video_adjust_gain(r);
-    video_present();
+    video_present(r);
 }
 
 /* Between blocks; false: the PC took the radio. */

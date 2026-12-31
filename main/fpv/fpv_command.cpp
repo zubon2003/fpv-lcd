@@ -31,66 +31,6 @@ bool link_init() {
 
 void link_reply(const char *s) { burst_serial_send(s, strlen(s)); }
 
-/* FPV IQRING (test): run the continuous capture, say how fast it came and
- * which bits move, then the ring from its oldest byte as hex lines
- * ("IQD <128 hex>"), then "IQEND". The sweep tunes again afterwards. */
-static void iq_ring_reply(const fpv_cmd_t &c) {
-    int gmax = sdr_hw_gain_max();
-    if (gmax <= 0 || gmax > FPV_GAIN_MAX) gmax = FPV_GAIN_MAX;
-    int g = c.start >= 0 ? (int)c.start : FPV_VIDEO_GAIN;
-    sdr_hw_gain(g > gmax ? gmax : g);
-    sdr_iq_ring_t r;
-    const char *why = sdr_hw_iq_ring((unsigned)c.ival, (unsigned)c.ms, (unsigned)c.nch, (unsigned)c.stop, &r);
-    char b[200];
-    if (why) {
-        snprintf(b, sizeof(b), "ERR iqring %s\n", why);
-        link_reply(b);
-        return;
-    }
-    unsigned toggles[8] = {}, hi[16] = {}, hq[16] = {};
-    uint8_t prev = r.ring[r.oldest];
-    for (unsigned k = 0; k < r.valid; k++) {
-        uint8_t v = r.ring[(r.oldest + k) % r.size];
-        uint8_t x = v ^ prev;
-        for (int j = 0; j < 8; j++) toggles[j] += (x >> j) & 1u;
-        hq[v & 15]++;
-        hi[v >> 4]++;
-        prev = v;
-    }
-    snprintf(b, sizeof(b),
-             "IQRING mhz=%d ms=%d lane=%d mode=%d gain=%d bytes=%lu nodes=%lu gaps=%lu span_us=%lu ksps=%lu heap=%lu valid=%lu\n",
-             c.ival, c.ms, c.nch, (int)c.stop, g, (unsigned long)r.bytes, (unsigned long)r.calls, (unsigned long)r.gaps,
-             (unsigned long)r.span_us,
-             r.span_us ? (unsigned long)((uint64_t)(r.bytes - r.bytes / (r.calls ? r.calls : 1)) * 1000u / r.span_us) : 0ul,
-             (unsigned long)r.heap_used, (unsigned long)r.valid);
-    link_reply(b);
-    int n = snprintf(b, sizeof(b), "TOGGLE");
-    for (int j = 0; j < 8; j++) n += snprintf(b + n, sizeof(b) - n, " %u", toggles[j]);
-    snprintf(b + n, sizeof(b) - n, "\n");
-    link_reply(b);
-    n = snprintf(b, sizeof(b), "HIST_I");
-    for (int j = 0; j < 16; j++) n += snprintf(b + n, sizeof(b) - n, " %u", hi[j]);
-    snprintf(b + n, sizeof(b) - n, "\n");
-    link_reply(b);
-    n = snprintf(b, sizeof(b), "HIST_Q");
-    for (int j = 0; j < 16; j++) n += snprintf(b + n, sizeof(b) - n, " %u", hq[j]);
-    snprintf(b + n, sizeof(b) - n, "\n");
-    link_reply(b);
-    static const char hx[] = "0123456789abcdef";
-    for (unsigned k = 0; k + 64 <= r.valid; k += 64) {
-        memcpy(b, "IQD ", 4);
-        for (unsigned j = 0; j < 64; j++) {
-            uint8_t v = r.ring[(r.oldest + k + j) % r.size];
-            b[4 + 2 * j] = hx[v >> 4];
-            b[5 + 2 * j] = hx[v & 15];
-        }
-        b[132] = '\n';
-        b[133] = 0;
-        link_reply(b);
-    }
-    link_reply("IQEND\n");
-}
-
 /* Everything or nothing within the deadline; a host that stopped reading
  * turns streaming off instead of stalling the receiver. */
 static bool link_send(const void *data, size_t n, int64_t deadline) {
@@ -166,15 +106,19 @@ static void fpv_command(const char *line, const sweep_plan_t &plan, int gain) {
         settings_save();
         link_reply("OK\n");
         return;
-    case FC_IQRING:
-        iq_ring_reply(c);
-        return;
     case FC_VIDEO:
         s_open_video = c.ival;
         link_reply("OK\n");
         return;
     case FC_VIDEOSTATE:
         video_state_reply(gain);
+        return;
+    case FC_CHLIST:
+        s_open_chlist = c.ival;
+        link_reply("OK\n");
+        return;
+    case FC_CHLISTSTATE:
+        chlist_state_reply();
         return;
     case FC_WIFICHECK:
         if (!is_group(c.ival) || !has_wifi_page((Mode)c.ival)) {

@@ -1,5 +1,5 @@
-/* Continuous IQ for the LCD monitor's video page (sdr_hw_stream_*; test:
- * FPV IQRING), after C5VRX: the dump writer streams without a memory bank (pre-trigger circular mode
+/* Continuous IQ for the LCD monitor's video page (sdr_hw_stream_*), after
+ * C5VRX: the dump writer streams without a memory bank (pre-trigger circular mode
  * on TX_START, which never fires), MODEM_DIAG carries four bits of I and Q
  * to GPIO-matrix loopback pads, and PARLIO RX samples them at 40 MHz into a
  * cyclic GDMA ring.
@@ -49,30 +49,24 @@
  * 0..3, Q (DIAG 10..19) on bits 4..7 (C5VRX calls them the other way
  * round). -1: constant 0. */
 static const int iqr_pins[8] = {-1, 2, 3, 4, 5, 7, 25, 27};
-/* MODEM_DIAG line for each data bit, per lane (as C5VRX: Q on DIAG 4..9,
- * I on DIAG 14..19; bit 9 / 19 is the sign). */
-static const uint8_t iqr_diag[3][8] = {
-    {6, 7, 8, 9, 16, 17, 18, 19},   /* coarse    {9,8,7,6} */
-    {5, 6, 7, 9, 15, 16, 17, 19},   /* fine      {9,7,6,5} */
-    {4, 5, 6, 9, 14, 15, 16, 19},   /* ultrafine {9,6,5,4} */
-};
+/* MODEM_DIAG line for each data bit (as C5VRX: Q on DIAG 4..9, I on DIAG
+ * 14..19 in its names; bit 9 / 19 is the sign): the top four of each. */
+static const uint8_t iqr_diag[8] = {6, 7, 8, 9, 16, 17, 18, 19};
 
-static void iqr_enable_stream(unsigned mode) {
+static void iqr_enable_stream(void) {
     REG_WRITE(SRAM_OWNER_REG, (REG_READ(SRAM_OWNER_REG) & 0xfffef0ffu) | 0x00010000u);   /* no bank to RF */
     REG_WRITE(IQR_SOURCE_CTRL, REG_READ(IQR_SOURCE_CTRL) & 0xff87ffffu);
     REG_WRITE(IQR_SOURCE_MUX, (REG_READ(IQR_SOURCE_MUX) & 0xfffffff8u) | 1u);
     REG_WRITE(IQR_MODEM_CLOCK, UINT32_MAX);
     REG_WRITE(IQR_FE_ENABLE, REG_READ(IQR_FE_ENABLE) | 4u);
     REG_WRITE(IQR_FE_PATH, REG_READ(IQR_FE_PATH) & ~1u);
-    if (!(mode & 4u)) {
-        uint32_t v = REG_READ(IQR_DUMP_FORMAT);
-        REG_WRITE(IQR_DUMP_FORMAT, (v & 0xff03ffffu) | 0x006c0000u);
-        REG_WRITE(IQR_DUMP_FORMAT, (REG_READ(IQR_DUMP_FORMAT) & 0xfffc0fffu) | 0x0001a000u);
-        REG_WRITE(IQR_DUMP_FORMAT, (REG_READ(IQR_DUMP_FORMAT) & 0xfffff03fu) | 0x00000640u);
-        v = (REG_READ(IQR_DUMP_FORMAT) & 0xffffffc0u) | 0x18u;
-        REG_WRITE(IQR_DUMP_FORMAT, v | 0x01000000u);
-    }
-    if (!(mode & 2u)) REG_WRITE(IQR_DUMP_PTR_MODE, (REG_READ(IQR_DUMP_PTR_MODE) & ~0x01fe0000u) | 0x00060000u);
+    uint32_t v = REG_READ(IQR_DUMP_FORMAT);
+    REG_WRITE(IQR_DUMP_FORMAT, (v & 0xff03ffffu) | 0x006c0000u);
+    REG_WRITE(IQR_DUMP_FORMAT, (REG_READ(IQR_DUMP_FORMAT) & 0xfffc0fffu) | 0x0001a000u);
+    REG_WRITE(IQR_DUMP_FORMAT, (REG_READ(IQR_DUMP_FORMAT) & 0xfffff03fu) | 0x00000640u);
+    v = (REG_READ(IQR_DUMP_FORMAT) & 0xffffffc0u) | 0x18u;
+    REG_WRITE(IQR_DUMP_FORMAT, v | 0x01000000u);
+    REG_WRITE(IQR_DUMP_PTR_MODE, (REG_READ(IQR_DUMP_PTR_MODE) & ~0x01fe0000u) | 0x00060000u);
     uint32_t ctrl = REG_READ(IQR_DUMP_CTRL);
     ctrl &= ~(0x80000000u | 0x00080000u | 0x00040000u);
     ctrl |= 0x00020000u;
@@ -163,10 +157,9 @@ static void iqr_stop(void) {
 }
 
 /* The receiver must be tuned (prepare_rx). 0 or why not. */
-static const char *iqr_start(unsigned lane, unsigned mode) {
+static const char *iqr_start(void) {
     static char msg[64];
     if (iqr.on) return 0;
-    if (lane > 2 && lane < 10) lane = 0;
     prepare_rx();
     rx_analog_apply(iqr.analog);
     for (unsigned k = 0; k < sizeof(iqr_regs) / sizeof(iqr_regs[0]); k++) iqr.saved[k] = REG_READ(iqr_regs[k]);
@@ -204,11 +197,9 @@ static const char *iqr_start(unsigned lane, unsigned mode) {
         gpio_set_direction(iqr_pins[k], GPIO_MODE_INPUT_OUTPUT);
         gpio_pullup_dis(iqr_pins[k]);
         gpio_pulldown_dis(iqr_pins[k]);
-        unsigned line = lane >= 10 ? lane - 10 + (unsigned)k - 1 : iqr_diag[lane][k];
-        if (line > 31) line = 31;
-        esp_rom_gpio_connect_out_signal(iqr_pins[k], MODEM_DIAG0_IDX + line, false, false);
+        esp_rom_gpio_connect_out_signal(iqr_pins[k], MODEM_DIAG0_IDX + iqr_diag[k], false, false);
     }
-    iqr_enable_stream(mode);
+    iqr_enable_stream();
     iqr.done = 0;
     gdma_start(iqr.ch, (intptr_t)&d[0]);
     parlio_ll_rx_start_soft_recv(&PARL_IO, true);
@@ -242,39 +233,4 @@ static uint64_t iqr_written(void) {
     if (now < lo) iqr.t0 -= lo - now;
     else if (now > hi) iqr.t0 += now - hi;
     return iqr.done * IQR_NODE;
-}
-
-/* Test (FPV IQRING): the stream for ms, then stopped with the ring left as
- * it was. 0 or why not. */
-static const char *sdr_iq_ring_run(unsigned ms, unsigned lane, unsigned mode, sdr_iq_ring_t *out) {
-    memset(out, 0, sizeof(*out));
-    size_t free_before = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
-    const char *why = iqr_start(lane, mode);
-    if (why) return why;
-    out->heap_used = (uint32_t)(free_before - heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
-    int64_t t0 = esp_timer_get_time(), first = 0, now = t0, end = t0 + (int64_t)(ms ? ms : 1) * 1000;
-    uint64_t w0 = 0, w = 0;
-    while ((now = esp_timer_get_time()) < end + 2000) {
-        uint64_t x = iqr_written();
-        if (x != w) {
-            if (!w) { first = now; w0 = x; }
-            w = x;
-            if (now >= end) break;      /* just after a descriptor: the ring is one stretch */
-        } else if (!w && now - t0 > 50000) {
-            why = "no data (PARLIO/DMA did not run)";
-            break;
-        }
-    }
-    unsigned last = (unsigned)((iqr.done + IQR_NODES - 1) % IQR_NODES);   /* the last complete one */
-    PERIPH_RCC_ATOMIC() { parlio_ll_rx_enable_clock(&PARL_IO, false); }
-    out->calls = (uint32_t)((w - w0) / IQR_NODE) + 1;   /* descriptors seen complete */
-    out->bytes = (uint32_t)(w - w0) + IQR_NODE;
-    out->span_us = (uint32_t)(now - first);
-    out->gaps = 0;
-    out->oldest = ((last + 2) % IQR_NODES) * IQR_NODE;
-    out->valid = (IQR_NODES - 1) * IQR_NODE;
-    out->size = IQR_RING_BYTES;
-    iqr_stop();
-    if (!why) out->ring = (const uint8_t *)IQ_BUFFER;
-    return why;
 }

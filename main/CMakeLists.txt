@@ -74,7 +74,7 @@ if(fpv_lcd)
     # The monitor never runs the USB SPEC protocol; dropping its 26 KB of
     # static buffers keeps .bss below the modem's capture bank.
     list(REMOVE_ITEM sources "common/spectrum.c")
-    list(APPEND sources "fpv/channels.c" "fpv/dsp.c" "fpv/analysis.c" "fpv/ui.cpp" "fpv/monitor.cpp" "fpv/settings.cpp" "fpv/fpv_command.cpp" "fpv/wifi_scan.cpp" "fpv/video_rx.cpp" "fpv/splash.cpp" "fpv/battery.c" "fpv/link.c" "fpv/video.c" "fpv/scan.c")
+    list(APPEND sources "fpv/channels.c" "fpv/dsp.c" "fpv/analysis.c" "fpv/ui.cpp" "fpv/monitor.cpp" "fpv/settings.cpp" "fpv/fpv_command.cpp" "fpv/wifi_scan.cpp" "fpv/video_rx.cpp" "fpv/channel_list.cpp" "fpv/splash.cpp" "fpv/battery.c" "fpv/link.c" "fpv/video.c" "fpv/scan.c")
     list(APPEND dependencies LovyanGFX nvs_flash esp_driver_spi esp_adc esp_partition esp_driver_dma esp_hal_dma esp_hal_parlio)
     list(APPEND fpv_includes "." "fpv")
 endif()

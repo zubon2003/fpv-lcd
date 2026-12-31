@@ -173,11 +173,24 @@ constexpr int MODE_WIFI_X0 = SCR_W - SX(62);   /* each group's WiFi button */
 
 int modes_hit(int x, int y, bool *wifi) {
     *wifi = false;
-    if (y < PG_TITLE_H) return x >= PG_CLOSE_X0 ? PICK_CLOSE : PICK_NONE;
+    if (y < PG_TITLE_H) return x >= PG_CLOSE_X0 ? PICK_CLOSE : (x >= PG_BTN2_X0 && x < PG_BTN2_X1) ? PICK_ALLCH : PICK_NONE;
     int i = (y - PG_TITLE_H) / MODE_ROW_H;
     if (i > GROUP_COUNT - 1) i = GROUP_COUNT - 1;
     *wifi = x >= MODE_WIFI_X0 - SX(2) && has_wifi_page(GROUP_ORDER[i]);
     return i;
+}
+
+/* Channel list: the band letters at the left, then the 8 channels. */
+constexpr int CL_LABEL_W = SX(20), CL_ROW_H = (SCR_H - PG_TITLE_H) / FPV_NUM_BANDS;
+constexpr int CL_COL_W = (SCR_W - CL_LABEL_W) / FPV_CH_PER_BAND;
+
+int chlist_hit(int x, int y) {
+    if (y < PG_TITLE_H) return x >= PG_CLOSE_X0 ? PICK_CLOSE : PICK_NONE;
+    if (x < CL_LABEL_W) return PICK_NONE;
+    int r = (y - PG_TITLE_H) / CL_ROW_H, c = (x - CL_LABEL_W) / CL_COL_W;
+    if (r > FPV_NUM_BANDS - 1) r = FPV_NUM_BANDS - 1;
+    if (c > FPV_CH_PER_BAND - 1) c = FPV_CH_PER_BAND - 1;
+    return r * FPV_CH_PER_BAND + c;
 }
 
 int wifi_hit(int x, int y) {
@@ -720,6 +733,7 @@ void Renderer::draw_modes(const ModesView &mv) {
     char b[16];
     d.startWrite();
     page_title(d, "MODE");
+    page_button(d, "ALL CH");
     const int ch_x0 = SX(58), ch_w = (MODE_WIFI_X0 - SX(4) - ch_x0) / MAX_CH;
     for (int r = 0; r < GROUP_COUNT; r++) {
         const GroupInfo &row = mv.row[r];
@@ -753,6 +767,71 @@ void Renderer::draw_modes(const ModesView &mv) {
         d.setTextDatum(textdatum_t::middle_center);
         d.setTextColor(bg);
         d.drawString("WiFi", (MODE_WIFI_X0 + SCR_W) / 2, (y0 + y1) / 2);
+    }
+    d.endWrite();
+}
+
+/* ------------------------------------------------------ channel list page */
+static void chlist_status(lgfx::LovyanGFX &d, const ChannelListView &v) {
+    const uint16_t bg = rgb(UI_RGB[C_BG]);
+    d.setFont(F_S);
+    d.setTextDatum(textdatum_t::middle_left);
+    d.setTextPadding(PG_CLOSE_X0 - SX(4) - SX(78));
+    if (v.rounds) {
+        int n = 0;
+        for (int i = 0; i < CHLIST_N; i++) n += v.snr_db[i] > 0;
+        char b[32];
+        snprintf(b, sizeof(b), "%d with a signal", n);
+        d.setTextColor(rgb(UI_RGB[C_AXIS]), bg);
+        d.drawString(b, SX(78), PG_TITLE_H / 2);
+    } else {
+        d.setTextColor(rgb(UI_RGB[C_DEV_WARN]), bg);
+        d.drawString("sweeping...", SX(78), PG_TITLE_H / 2);
+    }
+    d.setTextPadding(0);
+}
+
+void Renderer::draw_channel_list(const ChannelListView &v, const ChannelListView *prev) {
+    lgfx::LovyanGFX &d = *dst_;
+    const uint16_t bg = rgb(UI_RGB[C_BG]), grid = rgb(UI_RGB[C_GRID]), dim = rgb(UI_RGB[C_DIM]);
+    const uint16_t lit_bg = rgb(0x1f6b3c), lit_tx = rgb(UI_RGB[C_TEXT]), lit_mhz = rgb(0xa8f0c0);
+    char b[16];
+    d.startWrite();
+    if (!prev) {
+        page_title(d, "ALL CH");
+        d.setFont(F_L);
+        d.setTextDatum(textdatum_t::middle_center);
+        d.setTextColor(rgb(UI_RGB[C_AXIS]));
+        for (int r = 0; r < FPV_NUM_BANDS; r++) {
+            const char t[2] = {FPV_BAND_LETTERS[r], 0};
+            d.drawString(t, CL_LABEL_W / 2, PG_TITLE_H + r * CL_ROW_H + CL_ROW_H / 2);
+        }
+    }
+    if (!prev || prev->rounds == 0 || v.rounds == 0) chlist_status(d, v);
+    else {
+        int a = 0, c = 0;
+        for (int i = 0; i < CHLIST_N; i++) { a += v.snr_db[i] > 0; c += prev->snr_db[i] > 0; }
+        if (a != c) chlist_status(d, v);
+    }
+    for (int i = 0; i < CHLIST_N; i++) {
+        const bool lit = v.snr_db[i] > 0;
+        if (prev && lit == (prev->snr_db[i] > 0) && v.mhz[i] == prev->mhz[i]) continue;
+        const int r = i / FPV_CH_PER_BAND, c = i % FPV_CH_PER_BAND;
+        const int x0 = CL_LABEL_W + c * CL_COL_W, y0 = PG_TITLE_H + r * CL_ROW_H;
+        const int cx = x0 + CL_COL_W / 2, cy = y0 + CL_ROW_H / 2;
+        d.fillRect(x0, y0, CL_COL_W, CL_ROW_H, bg);
+        if (lit) d.fillRoundRect(x0 + 2, y0 + 2, CL_COL_W - 4, CL_ROW_H - 4, 5, lit_bg);
+        else d.drawRoundRect(x0 + 2, y0 + 2, CL_COL_W - 4, CL_ROW_H - 4, 5, grid);
+        snprintf(b, sizeof(b), "%c%d", FPV_BAND_LETTERS[r], c + 1);
+        d.setFont(F_M);
+        d.setTextDatum(textdatum_t::bottom_center);
+        d.setTextColor(lit ? lit_tx : dim);
+        d.drawString(b, cx, cy + SY(3));
+        snprintf(b, sizeof(b), "%d", (int)v.mhz[i]);
+        d.setFont(F_S);
+        d.setTextDatum(textdatum_t::top_center);
+        d.setTextColor(lit ? lit_mhz : dim);
+        d.drawString(b, cx, cy + SY(4));
     }
     d.endWrite();
 }
@@ -993,7 +1072,7 @@ void Renderer::draw_wifi(const WifiView &w) {
 }
 
 /* ------------------------------------------------------------- video page */
-constexpr int VB_X0 = VP_X + VP_W + 4, VB_N = 5, VB_H = SCR_H / VB_N;
+constexpr int VB_X0 = VP_X + VP_W + 4, VB_N = 6, VB_H = SCR_H / VB_N;
 
 VideoHit video_hit(int x, int y) {
     if (x < VB_X0 - SX(4)) return VH_NONE;
@@ -1031,7 +1110,7 @@ int plot_mhz(const UiView &v, int x, int y) {
 
 void Renderer::draw_video(const VideoView &w) {
     lgfx::LovyanGFX &d = *dst_;
-    static const char *const TEXT[VB_N] = {"CLOSE", "CH <", "CH >", "AUTO", "HOLD"};
+    static const char *const TEXT[VB_N] = {"CLOSE", "CH <", "CH >", "LIST", "AUTO", "HOLD"};
     d.startWrite();
     d.setTextDatum(textdatum_t::middle_center);
     for (int i = 0; i < VB_N; i++) {
