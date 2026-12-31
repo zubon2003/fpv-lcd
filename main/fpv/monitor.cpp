@@ -281,28 +281,27 @@ static volatile int s_video_mhz;
 static volatile int s_open_video = -1;      /* FPV VIDEO: MHz to open, 0 = close */
 static volatile int s_video_scan;           /* auto scan: SCAN_SWEEPING, the MHz being checked, 0 no */
 static volatile int s_video_gain;           /* the video page's own gain */
-/* Video capture rate (test, FPV VRATE): code 1/2/3 = 40/20/10 MS/s, and the
- * analog filter for it (MHz). Slower captures cover more lines each, in a
- * narrower RF band. */
-/* 4: the continuous 40 MS/s stream (sdr_hw_stream, the default); 1/2/3: timed
- * snapshots at 40/20/10 MS/s (FPV VRATE). */
+/* Where the video page's signal comes from (FPV VRATE): the continuous
+ * 40 MS/s stream (sdr_hw_stream, the default), or timed captures at
+ * 40/20/10 MS/s (codes 1/2/3; slower ones cover more lines each, in a
+ * narrower RF band). And the analog filter for it (MHz). */
 #define VID_RATE_STREAM 4
 #define FPV_UI_PRIO 5                        /* the UI task's priority */
 static volatile int s_vid_rate = VID_RATE_STREAM;
 static volatile int s_vid_bw = 18;           /* as the 20 MS/s captures: the next channel, 20 MHz off, weaker */
 static int vid_rate_msps(int code) { return code == 3 ? 10 : code == 2 ? 20 : 40; }
 static int vid_rate_bw(int code) { return code == VID_RATE_STREAM ? 18 : code == 3 ? 11 : code == 2 ? 18 : FPV_VIDEO_BW_MHZ; }
-static uint32_t s_vs_feeds, s_vs_late, s_vs_wait_us;   /* the stream: feeds, too late, waiting */
-static uint32_t s_vs_feed_us, s_vs_demod_us;               /* the stream: time decoding */
-static uint32_t s_vs_cut;                                  /* blocks cut short */
-static uint32_t s_vs_alias;                                /* blocks of the next channel (VID_ALIAS_ADJ) */
+static struct {                              /* the stream's counters (FPV VIDEO?) */
+    uint32_t reads, late, cut, alias;        /* blocks used; dropped, too little left; cut short; next channel */
+    uint32_t wait_us, busy_us;               /* waiting for blocks; demodulating and processing them */
+} s_vs;
 /* Whole pictures only: video.c draws into s_vid->pic; when a picture is
  * complete the receiver copies it here, and the UI shows this one. Single
- * core: the flags hand it over (the UI, higher priority, skips while a copy
- * runs; the receiver does not copy while the UI draws). */
+ * core: the flags hand it over (the UI skips while a copy runs; the receiver
+ * does not copy while the UI draws, and copies after). */
 static uint8_t *s_vid_front;
-static UBaseType_t s_rx_prio;                /* the receiver's own priority (run_video) */
 static volatile uint8_t s_vid_copying, s_ui_drawing, s_frame_new;
+static UBaseType_t s_rx_prio;                /* the receiver's own priority (run_video) */
 static volatile bool s_video_hold;          /* the picture is frozen: no scan either */
 static vid_t *s_vid;                        /* allocated the first time */
 static volatile bool s_shutdown;            /* receiver -> UI: battery low */
@@ -726,19 +725,24 @@ static void fpv_command(const char *line, const sweep_plan_t &plan, int gain) {
         s_open_video = c.ival;
         link_reply("OK\n");
         return;
-    case FC_VIDEOSTATE:
+    case FC_VIDEOSTATE: {
         if (!s_vid || !s_video_mhz) { link_reply("VIDEO mhz=0\n"); return; }
-        snprintf(r, sizeof(r),
-                 "VIDEO mhz=%d sync=%d std=%s inv=%d pictures=%u depth_khz=%d field_us=%d level=%d clip=%d gain=%d auto=%d scan=%d rate=%d bw=%d span=%d stream=%d feeds=%lu late=%lu wait_ms=%lu feed_ms=%lu demod_ms=%lu cut=%lu alias=%lu adj=%d lines=%d flips=%lu pass_ms=%d stale=%d fill=%d\n",
+        int n = snprintf(r, sizeof(r),
+                 "VIDEO mhz=%d sync=%d std=%s inv=%d pictures=%u depth_khz=%d field_us=%d level=%d clip=%d gain=%d "
+                 "auto=%d scan=%d rate=%d bw=%d lines=%d pass_ms=%d",
                  (int)s_video_mhz, (int)s_vid->state, s_vid->pal ? "PAL" : "NTSC", s_vid->inverted ? 1 : 0,
                  s_vid->pictures, (int)(s_vid->depth * 1000 / VID_LSB_PER_MHZ), (int)(s_vid->field_q8 / 2560),
                  s_vid->level, s_vid->clip_permille, gain, s_set.autoscan ? 1 : 0, (int)s_video_scan,
-                 vid_rate_msps(s_vid_rate), (int)s_vid_bw, s_vid->span, s_vid_rate == VID_RATE_STREAM ? 1 : 0,
-                 (unsigned long)s_vs_feeds, (unsigned long)s_vs_late, (unsigned long)(s_vs_wait_us / 1000),
-                 (unsigned long)(s_vs_feed_us / 1000), (unsigned long)(s_vs_demod_us / 1000),
-                 (unsigned long)s_vs_cut, (unsigned long)s_vs_alias, s_vid->adj, s_vid->half ? 120 : 240, (unsigned long)s_vid->par_flips, s_vid->pass_ms, s_vid->pass_stale, s_vid->pass_fill);
+                 vid_rate_msps(s_vid_rate), (int)s_vid_bw, s_vid->half ? 120 : 240, s_vid->pass_ms);
+        if (s_vid_rate == VID_RATE_STREAM && n > 0 && n < (int)sizeof(r))
+            snprintf(r + n, sizeof(r) - n, " stream reads=%lu late=%lu cut=%lu alias=%lu adj=%d wait_ms=%lu busy_ms=%lu",
+                     (unsigned long)s_vs.reads, (unsigned long)s_vs.late, (unsigned long)s_vs.cut,
+                     (unsigned long)s_vs.alias, s_vid->adj, (unsigned long)(s_vs.wait_us / 1000),
+                     (unsigned long)(s_vs.busy_us / 1000));
         link_reply(r);
+        link_reply("\n");
         return;
+    }
     case FC_WIFICHECK:
         if (!is_group(c.ival) || !has_wifi_page((Mode)c.ival)) {
             link_reply("ERR no WiFi check for that group\n");
@@ -840,9 +844,62 @@ static void video_present() {
     s_frame_new = 1;
 }
 
-/* The stream: wait for the stretch video.c asks for, then demodulate it
- * straight from the ring. Times are ticks of 0.1 us = 4 bytes of the stream,
- * counted from the stream's start (on the esp_timer clock across restarts). */
+/* Now and then (often until locked): the gain from the level. A forced gain
+ * takes effect when the receiver is prepared again: the stream (restart)
+ * starts again with it. */
+static void video_adjust_gain(VideoRx &r, bool restart) {
+    if (r.n & (s_vid->state == VID_LOCKED ? 7 : 3)) return;
+    int g = vid_gain(s_vid, r.gain, r.gmax);
+    if (g == r.gain) return;
+    s_video_gain = r.gain = g;
+    if (restart) sdr_hw_stream_stop();
+    sdr_hw_gain(g);
+}
+
+/* ---- the stream. Times are ticks of 0.1 us = 4 bytes of it, counted from
+ * its start (on the esp_timer clock, so they go on across restarts). */
+#define VS_PART 1008                         /* outputs: one DMA descriptor (4032 bytes) */
+#define VS_MIN_KEEP 2048                     /* outputs: a block cut shorter is dropped */
+
+/* Until the block from byte s0 has its first part in; sleeps while that is
+ * more than 2 ms away. The bytes written. */
+static uint64_t stream_wait(uint64_t s0) {
+    const int64_t t = esp_timer_get_time();
+    const uint64_t first = s0 + 4 * VS_PART;
+    uint64_t w = sdr_hw_stream_written();
+    while (w < first && first - w > 80000) {
+        vTaskDelay(1);
+        w = sdr_hw_stream_written();
+    }
+    while (w < first) w = sdr_hw_stream_written();
+    s_vs.wait_us += (uint32_t)(esp_timer_get_time() - t);
+    return w;
+}
+
+/* The block from byte s0 into bb. The demodulator (about 20 bytes a
+ * microsecond) is slower than the DMA (40): it starts as soon as the first
+ * part is in and follows the DMA a part at a time, before the next lap comes
+ * round. Each part is checked afterwards (the DMA, a lap on, must not have
+ * reached its start) and the block cut there. The outputs kept. */
+static int stream_demod(const uint8_t *ring, unsigned size, uint64_t s0, int nbb, uint64_t w) {
+    const unsigned off = (unsigned)(s0 % size);
+    int k = 0;
+    while (k < nbb) {
+        const int k1 = k + VS_PART < nbb ? k + VS_PART : nbb;
+        while (w < s0 + 4u * (uint64_t)k1) w = sdr_hw_stream_written();
+        vid_demod_stream(s_vid, ring, size, off, k, k1, nbb);
+        w = sdr_hw_stream_written();
+        if (w + 4 * VS_PART > s0 + 4u * (uint64_t)k + size) break;
+        k = k1;
+    }
+    if (k < nbb) {
+        s_vs.cut++;
+        vid_demod_stream(s_vid, ring, size, off, k, k, k);   /* the level of what is kept */
+    }
+    return k;
+}
+
+/* One block where video.c asks for it, straight from the ring. */
 static void video_step_stream(VideoRx &r) {
     if ((++r.n & 15) == 0) vTaskDelay(1);    /* let the idle task run */
     if (!sdr_hw_stream_on() && sdr_hw_stream_start(0)) {
@@ -850,83 +907,44 @@ static void video_step_stream(VideoRx &r) {
         vTaskDelay(10);
         return;
     }
-    unsigned size;
+    unsigned size, spare_bytes;
     const uint8_t *ring = sdr_hw_stream_ring(&size);
-    const unsigned n = VID_STREAM_SAMPLES;
+    int16_t *spare = (int16_t *)sdr_hw_stream_spare(&spare_bytes);
+    const int nbb = VID_STREAM_SAMPLES / 4;
     const int64_t base = sdr_hw_stream_start_us() * 10;
-    uint64_t w = sdr_hw_stream_written();
+    const uint64_t w = sdr_hw_stream_written();
     int64_t at = vid_next(s_vid, base + (int64_t)(w / 4), 0) - base;
     if (at < (int64_t)(w / 4)) at = (int64_t)(w / 4);   /* gone already: now */
     const uint64_t s0 = (uint64_t)at * 4;
-    int64_t t_wait = esp_timer_get_time();
     /* Locked: above the UI task (a block must be read before the ring comes
      * round, and the reads go on back to back; the UI draws while the
-     * receiver sleeps through the field not shown). Searching, reads come
-     * one after another without sleeping: below it, so the UI and the idle
-     * task run. */
+     * receiver sleeps through the field not read). Searching, reads come one
+     * after another without sleeping: below it, so the UI and the idle task
+     * run. */
     vTaskPrioritySet(nullptr, s_vid->state == VID_LOCKED ? FPV_UI_PRIO + 1 : s_rx_prio);
-    while (s0 + 4032 > w && s0 + 4032 - w > 80000) {   /* more than 2 ms to go: sleep */
-        vTaskDelay(1);
-        w = sdr_hw_stream_written();
-    }
-    while (w < s0 + 4032) w = sdr_hw_stream_written();
-    s_vs_wait_us += (uint32_t)(esp_timer_get_time() - t_wait);
-    /* The demodulator (about 19 bytes a microsecond) is slower than the DMA
-     * (40): it starts on the block as soon as its first part is in, and
-     * follows the DMA, a part at a time, before the next lap comes round.
-     * Each part is checked afterwards: the DMA, a lap later, must not have
-     * reached its start; the block is cut where it has. */
-    int64_t t_feed = esp_timer_get_time();
-    const int nbb = (int)(n / 4) > VID_BB_MAX ? VID_BB_MAX : (int)(n / 4);
-    const int part = 1008;                   /* outputs: a descriptor's bytes */
-    const unsigned off = (unsigned)(s0 % size);
-    /* the demodulated block in internal RAM next to the ring: PSRAM (40 MHz
-     * quad) takes it no faster than about 20 bytes a microsecond */
-    unsigned spare_bytes;
-    int16_t *spare = (int16_t *)sdr_hw_stream_spare(&spare_bytes);
+    const uint64_t w0 = stream_wait(s0);
+    const int64_t t = esp_timer_get_time();
+    /* bb in internal RAM next to the ring: PSRAM (40 MHz quad) takes it no
+     * faster than about 20 bytes a microsecond */
     int16_t *psram_bb = s_vid->bb;
     if (spare_bytes >= sizeof(int16_t) * (unsigned)nbb) s_vid->bb = spare;
-    int k = 0;
-    while (k < nbb) {
-        int k1 = k + part < nbb ? k + part : nbb;
-        uint64_t end = s0 + 4u * (uint64_t)k1;
-        while (w < end) w = sdr_hw_stream_written();
-        vid_demod8_part(s_vid, ring, size, off, k, k1, nbb);
-        w = sdr_hw_stream_written();
-        if (w + 4032 > s0 + 4u * (uint64_t)k + size) break;
-        k = k1;
-    }
-    s_vs_demod_us += (uint32_t)(esp_timer_get_time() - t_feed);
-    if (k < nbb) {
-        s_vs_cut++;
-        if (k < 2048) {                          /* too little to be worth it */
-            s_vid->bb = psram_bb;
-            s_vs_late++;
-            return;
-        }
-        vid_demod8_part(s_vid, ring, size, off, k, k, k);   /* the level of what is kept */
-    }
-    if (s_vid->adj > VID_ALIAS_ADJ) {
+    const int k = stream_demod(ring, size, s0, nbb, w0);
+    bool level = true;
+    if (k < VS_MIN_KEEP) {
+        s_vs.late++;
+        level = false;
+    } else if (s_vid->adj > VID_ALIAS_ADJ) {
         /* the next channel's picture, folded onto this one: no sync here, so
          * AUTO goes and finds it where it is */
-        s_vs_alias++;
+        s_vs.alias++;
         if (s_vid->state != VID_NO_SYNC) vid_search(s_vid);
-        s_vid->bb = psram_bb;
-        return;
+    } else {
+        vid_process(s_vid, base + at, k);
+        s_vs.reads++;
     }
-    vid_process(s_vid, base + at, k);
     s_vid->bb = psram_bb;
-    s_vs_feed_us += (uint32_t)(esp_timer_get_time() - t_feed);
-    s_vs_feeds++;
-    if (r.n & (s_vid->state == VID_LOCKED ? 7 : 3)) return;
-    int g = vid_gain(s_vid, r.gain, r.gmax);
-    if (g != r.gain) {
-        /* the forced gain takes effect when the receiver is prepared again:
-         * stop, and the next step starts the stream with it */
-        s_video_gain = r.gain = g;
-        sdr_hw_stream_stop();
-        sdr_hw_gain(g);
-    }
+    s_vs.busy_us += (uint32_t)(esp_timer_get_time() - t);
+    if (level) video_adjust_gain(r, true);
 }
 
 /* One capture, at the moment video.c asks for. */
@@ -952,10 +970,7 @@ static void video_step_capture(VideoRx &r) {
         return;
     }
     vid_feed(s_vid, start * 10, iq, VID_IQ_SAMPLES);
-    /* often until there is a picture, then now and then */
-    if (r.n & (s_vid->state == VID_LOCKED ? 7 : 3)) return;
-    int g = vid_gain(s_vid, r.gain, r.gmax);
-    if (g != r.gain) { s_video_gain = r.gain = g; sdr_hw_gain(g); }
+    video_adjust_gain(r, false);
 }
 
 /* Between captures; false: the PC took the radio. */
@@ -1673,7 +1688,6 @@ static void ui_task(void *) {
     bool video_hold = false;
     float video_rate = 0;
     unsigned video_seen = 0;
-    int video_row = 0;
     int64_t t_vstat = 0, t_vpic = 0;
     auto open_video = [&](int mhz, int64_t now) {
         if (!video_alloc()) {
@@ -1685,12 +1699,11 @@ static void ui_task(void *) {
         s_video_hold = video_hold = false;
         video_rate = 0;
         video_seen = 0;
-        video_row = 0;
         t_vstat = t_vpic = now;
         s_video_mhz = mhz;                   /* the receiver starts */
         s_lcd.fillScreen(TFT_BLACK);
         s_ui.draw_video(video_view(mhz, false, 0));
-        if (s_vid_front) memset(s_vid_front, 0, VID_W * VID_H);
+        memset(s_vid_front, 0, VID_W * VID_H);
     };
     auto back_to_main = [&](int64_t now) {
         page = PG_MAIN;
@@ -1857,7 +1870,7 @@ static void ui_task(void *) {
                 s_ui.draw_video_status(video_view(to, video_hold, video_rate));
             }
             /* the new rows, a few at a time: drawing takes the CPU from the receiver */
-            if (!video_hold && s_vid_front) {
+            if (!video_hold) {
                 /* a whole new picture at once */
                 s_ui_drawing = 1;
                 if (!s_vid_copying && s_frame_new) {
@@ -1867,18 +1880,6 @@ static void ui_task(void *) {
                     s_lcd.endWrite();
                 }
                 s_ui_drawing = 0;
-            } else if (!video_hold) {
-                int budget = VID_H;          /* test: every new row at once */
-                s_lcd.startWrite();
-                for (int k = 0; k < VID_H && budget; k++) {
-                    int y = video_row;
-                    video_row = (video_row + 1) % VID_H;
-                    if (!s_vid->dirty[y]) continue;
-                    s_vid->dirty[y] = 0;
-                    s_ui.draw_video_row(s_vid->pic + y * VID_W, y);
-                    budget--;
-                }
-                s_lcd.endWrite();
             }
         } else if (page == PG_SETUP) {
             /* setup screen: act on press, repeat steppers while held */
@@ -2020,21 +2021,22 @@ static bool video_alloc() {
     };
     vid_t *v = (vid_t *)fast_alloc(sizeof(vid_t));
     uint16_t *lut = (uint16_t *)fast_alloc(sizeof(uint16_t) * VID_PHASE_LUT);
-    uint8_t *dirty = (uint8_t *)fast_alloc(VID_H);
-    uint8_t *pic = s_have_psram ? (uint8_t *)big_alloc(VID_W * VID_H) : nullptr;
-    /* the demodulated capture: up to 32 KB at 10 MS/s */
-    int16_t *bb = s_have_psram ? (int16_t *)big_alloc(sizeof(int16_t) * VID_BB_MAX) : nullptr;
-    if (!bb) { heap_caps_free(pic); pic = nullptr; }
-    if (!v || !lut || !dirty || !pic) {
-        heap_caps_free(v);
-        heap_caps_free(lut);
-        heap_caps_free(dirty);
-        heap_caps_free(pic);
+    /* PSRAM only: the picture being drawn, the one shown, and the demodulated
+     * capture (up to 32 KB at 10 MS/s) */
+    uint8_t *pic = nullptr, *front = nullptr;
+    int16_t *bb = nullptr;
+    if (s_have_psram) {
+        pic = (uint8_t *)big_alloc(VID_W * VID_H);
+        front = (uint8_t *)big_alloc(VID_W * VID_H);
+        bb = (int16_t *)big_alloc(sizeof(int16_t) * VID_BB_MAX);
+    }
+    if (!v || !lut || !pic || !front || !bb) {
+        for (void *p : {(void *)v, (void *)lut, (void *)pic, (void *)front, (void *)bb}) heap_caps_free(p);
         return false;
     }
-    vid_init(v, lut, bb, pic, dirty);
-    s_vid_front = (uint8_t *)big_alloc(VID_W * VID_H);   /* (without it, rows as they come) */
-    if (s_vid_front) memset(s_vid_front, 0, VID_W * VID_H);
+    vid_init(v, lut, bb, pic);
+    memset(front, 0, VID_W * VID_H);
+    s_vid_front = front;
     s_vid = v;
     return true;
 }

@@ -37,9 +37,9 @@ int main(int c,char**a){
   /* sim img.ppm out.pgm cnr ppm pal inv seconds proc_us seed 262 offs_mhz dev*/
   FILE*f=fopen(a[1],"rb"); if(fscanf(f,"P6 %d %d 255",&W,&H)!=2)return 1; fgetc(f); img=malloc(3*W*H); if(!fread(img,1,3*W*H,f))return 1; fclose(f);
   double cnr=atof(a[3]); ppm=atof(a[4]); pal=atoi(a[5]); int inv=atoi(a[6]); double dur=atof(a[7]); double proc=atof(a[8]); srand(atoi(a[9])); lines262=atoi(a[10]); double off=atof(a[11]),dev=atof(a[12]);
-  static uint16_t lut[4096]; static int16_t bb[VID_BB]; static uint8_t pic[VID_W*VID_H]; static uint8_t dirty[VID_H]; static vid_t v;
+  static uint16_t lut[4096]; static int16_t bb[VID_BB]; static uint8_t pic[VID_W*VID_H]; static vid_t v;
   static uint32_t iq[VID_IQ_SAMPLES];
-  vid_init(&v,lut,bb,pic,dirty);
+  vid_init(&v,lut,bb,pic);
   double now=1e6+(rand()%16000); double t0=now,tl=-1,t1=-1; int caps=0,unl=0; double nstd=pow(10,-cnr/20)/sqrt(2)*sqrt(40./20.);
   int amp=getenv("AMP")?atoi(getenv("AMP")):150; 
   while(now-t0<dur*1e6){

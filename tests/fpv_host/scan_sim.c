@@ -60,8 +60,8 @@ int main(int c, char **a) {
     double s = 0; for (int j = 0; j < 63; j++) { double t = j - 31, h = t ? sin(6.283185307 * 13 / 80 * t) / (3.14159265 * t) : 2 * 13 / 80.; h *= .5 + .5 * cos(3.14159265 * t / 32); hlp[j] = h; s += h; }
     for (int j = 0; j < 63; j++) hlp[j] /= s;
     for (int k = 0; k < 400000; k++) mean_ire += ire(k * 33366.67 / 400000) / 400000;
-    static uint16_t lut[4096]; static uint8_t pic[VID_W * VID_H], dirty[VID_H]; static float sweep[SWEEP_MAX_BINS], psd[DSP_NFFT]; static uint32_t scr[SWEEP_MAX_BINS];
-    dsp_init(); vid_init(&v, lut, (int16_t *)sweep, pic, dirty);
+    static uint16_t lut[4096]; static uint8_t pic[VID_W * VID_H]; static float sweep[SWEEP_MAX_BINS], psd[DSP_NFFT]; static uint32_t scr[SWEEP_MAX_BINS];
+    dsp_init(); vid_init(&v, lut, (int16_t *)sweep, pic);
     static tx_t C[][5] = {
         {{VIDEO, 5780, 25}},
         {{VIDEO, 5917, 15}, {WIFI, 5745, 35}, {CW, 5850, 30}},

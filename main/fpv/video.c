@@ -17,11 +17,11 @@ static int line_q8(const vid_t *v) { return v->pal ? T_PAL_Q8 : T_NTSC_Q8; }
 static int first_row(const vid_t *v) { return v->pal ? 23 : 18; }
 static int active_rows(const vid_t *v) { return v->pal ? 288 : 240; }
 
-/* the stream's byte -> phase table, in internal RAM (the big one is in PSRAM) */
+/* The stream's byte -> phase table, in internal RAM (the captures' lut may
+ * be in PSRAM). */
 static uint16_t s_lut8[256];
 
-/* The hot loops in IRAM: from flash they wait on the cache, which the UI
- * fills with the picture it draws from PSRAM. */
+/* The stream's hot loops and their table in internal RAM. */
 #ifdef ESP_PLATFORM
 #include "esp_attr.h"
 #define VID_HOT IRAM_ATTR
@@ -31,12 +31,11 @@ static uint16_t s_lut8[256];
 #define VID_DRAM
 #endif
 
-void vid_init(vid_t *v, uint16_t *lut, int16_t *bb, uint8_t *pic, volatile uint8_t *dirty) {
+void vid_init(vid_t *v, uint16_t *lut, int16_t *bb, uint8_t *pic) {
     memset(v, 0, sizeof(*v));
     v->lut = lut;
     v->bb = bb;
     v->pic = pic;
-    v->dirty = dirty;
     v->rnd = 1;
     v->decim = VID_DECIM;
     v->span = 5;
@@ -52,7 +51,7 @@ void vid_init(vid_t *v, uint16_t *lut, int16_t *bb, uint8_t *pic, volatile uint8
     for (int b = 0; b < 256; b++) {
         double i = (double)(((b & 15) ^ 8) - 8) + 1.0, q = (double)(((b >> 4) ^ 8) - 8) + 0.5;
         double a = atan2(-q, i) / (2.0 * 3.14159265358979323846);
-        lut[4096 + b] = s_lut8[b] = (uint16_t)(int32_t)lround(a * 65536.0);
+        s_lut8[b] = (uint16_t)(int32_t)lround(a * 65536.0);
     }
     vid_reset(v);
 }
@@ -102,7 +101,6 @@ int vid_offset_mhz(const vid_t *v) {
 void vid_reset(vid_t *v) {
     vid_search(v);
     memset(v->pic, 0, VID_W * VID_H);
-    for (int y = 0; y < VID_H; y++) v->dirty[y] = 1;
     v->frame_done = 1;
 }
 
@@ -309,7 +307,6 @@ static void check_parity(vid_t *v, int64_t t, int phase) {
     if (++v->par_vote < 3) return;
     v->par = par;
     v->par_vote = 0;
-    v->par_flips++;
     if (!v->half) start_pass(v);                /* (120: either field will do) */
 }
 
@@ -389,8 +386,6 @@ static VID_HOT void draw_line(vid_t *v, int at, int row) {
         o[k] = w4;
         if (v->half) o[k + VID_W / 4] = w4;     /* the pair's second row */
     }
-    v->dirty[row] = 1;
-    if (v->half) v->dirty[row + 1] = 1;
 }
 
 static void on_vsync(vid_t *v, int64_t at) {
@@ -424,12 +419,10 @@ void vid_feed(vid_t *v, int64_t t, const uint32_t *iq, unsigned n) {
 }
 
 /* The stream's demodulator: four bytes per 0.1 us, as demod() at 40 MS/s. */
-/* Outputs k0 .. k1 - 1 of a block starting at byte off (4 bytes each);
- * k1 == nbb finishes the level and clip of the whole block. */
-static VID_HOT void demod8(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, int k0, int k1, int nbb) {
+VID_HOT void vid_demod_stream(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, int k0, int k1, int nbb) {
     static VID_DRAM const uint8_t mag[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 7, 6, 5, 4, 3, 2, 1};   /* |x| of a nibble, roughly */
-    static uint32_t sum, clip, cnt, adj;
-    if (k0 == 0) sum = clip = cnt = adj = 0;
+    if (k0 == 0) v->ds_sum = v->ds_clip = v->ds_cnt = v->ds_adj = 0;
+    uint32_t sum = v->ds_sum, clip = v->ds_clip, cnt = v->ds_cnt, adj = v->ds_adj;
     const uint16_t *lut = s_lut8;
     int16_t *out = v->bb;
     const int inv = v->inverted ? -1 : 1;
@@ -456,6 +449,7 @@ static VID_HOT void demod8(vid_t *v, const uint8_t *ring, unsigned size, unsigne
         if (at >= size) at -= size;
     }
     if (k0 == 0) out[0] = out[1];
+    v->ds_sum = sum, v->ds_clip = clip, v->ds_cnt = cnt, v->ds_adj = adj;
     if (k1 < nbb) return;
     /* in the ten-bit units of demod(): a nibble step is 64 */
     v->level = cnt ? (int)(sum * 64 / (2 * cnt)) : 0;
@@ -463,34 +457,11 @@ static VID_HOT void demod8(vid_t *v, const uint8_t *ring, unsigned size, unsigne
     v->adj = cnt ? (int)(adj / cnt) : 0;
 }
 
-int vid_demod8(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, unsigned n) {
-    const int nbb = (int)(n / 4) > VID_BB_MAX ? VID_BB_MAX : (int)(n / 4);
-    demod8(v, ring, size, off, 0, nbb, nbb);
-    return nbb;
-}
-
-void vid_demod8_part(vid_t *v, const uint8_t *ring, unsigned size, unsigned off, int k0, int k1, int nbb) {
-    demod8(v, ring, size, off, k0, k1, nbb);
-}
-
 void vid_process(vid_t *v, int64_t t, int nbb) { process(v, t, nbb); }
 
-void vid_feed8(vid_t *v, int64_t t, const uint8_t *ring, unsigned size, unsigned off, unsigned n) {
-    process(v, t, vid_demod8(v, ring, size, off, n));
-}
-
-#ifdef ESP_PLATFORM
-#include "esp_timer.h"
-#define PROF(i) do { int64_t n_ = esp_timer_get_time(); v->prof_us[i] += (uint32_t)(n_ - pt_); pt_ = n_; } while (0)
-#define PROF0() int64_t pt_ = esp_timer_get_time()
-#else
-#define PROF(i) ((void)0)
-#define PROF0() ((void)0)
-#endif
 static void process(vid_t *v, int64_t t, int nbb) {
     pulse_t p[MAX_PULSES];
     const int16_t *x = v->bb;
-    PROF0();
 
     /* Locked, between looks at the vertical sync: the first lines are
      * enough for the horizontal phase (the line period is known; 4 lines on
@@ -499,7 +470,6 @@ static void process(vid_t *v, int64_t t, int nbb) {
     int32_t tip = find_tip(x, nsrch);
     int32_t thr = tip + (v->depth ? v->depth / 2 : VID_LSB_PER_MHZ * 6 / 10);
     int np = find_pulses(x, nsrch, thr, p);
-    PROF(0);
     int phase = 0, phase_p = 0;
     int fit = fit_grid(p, np, T_NTSC_Q8, &phase), fit_p = fit_grid(p, np, T_PAL_Q8, &phase_p);
     if (fit < 3 && nsrch < nbb) {               /* (the vertical blanking, say): all of it */
@@ -511,12 +481,9 @@ static void process(vid_t *v, int64_t t, int nbb) {
     }
     bool pal = v->state == VID_LOCKED ? v->pal : fit_p != fit ? fit_p > fit : v->pal;
     if (pal) { fit = fit_p; phase = phase_p; }
-    PROF(1);
     if (fit >= 3 && !porches_match(x, nbb, phase, pal ? T_PAL_Q8 : T_NTSC_Q8)) fit = 0;
-    PROF(2);
     int vs = 0;
     bool has_v = find_vsync(x, nbb, thr, p, np, pal, &vs);
-    PROF(3);
 
     if (fit < 3 && !has_v) {
         /* No sync. When searching, try the other polarity now and then (some
@@ -555,7 +522,6 @@ static void process(vid_t *v, int64_t t, int nbb) {
         }
     }
 
-    PROF(4);
     if (v->state != VID_LOCKED) {
         if (has_v && v->depth) on_vsync(v, t + vs);
         return;
@@ -601,9 +567,8 @@ static void process(vid_t *v, int64_t t, int nbb) {
             v->got[r] = (uint8_t)mark;
         }
     }
-    PROF(5);
-    /* tried, seen or not: weak lines keep their old content */
-    /* (the stream: only rows drawn count; reads are cheap and come again) */
+    /* Captures: tried, seen or not, a row counts (weak lines keep their old
+     * content). The stream: only rows drawn count; reads are cheap. */
     for (int k = 0; k < (v->greedy ? 0 : v->span); k++) {
         const int64_t tk = t + 159 + ((k * t_q8) >> 8);
         if (field_skipped(v, tk)) continue;
@@ -614,11 +579,6 @@ static void process(vid_t *v, int64_t t, int nbb) {
     /* the stream: a picture not complete in half a second is shown as it is */
     if (v->greedy && v->pass_on && t - v->pass_t0 > 5000000) v->left = 0;
     if (v->left <= 0) {
-        int stale = 0;
-        int fill = 0;
-        for (int r = 0; r < VID_H; r++) { stale += !v->got[r]; fill += v->got[r] == 1; }
-        v->pass_stale = stale;
-        v->pass_fill = fill;
         v->pass_ms = (int)((t + nbb - v->pass_t0) / 10000);
         v->pictures++;
         v->frame_done = 1;

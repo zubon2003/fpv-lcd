@@ -1,5 +1,5 @@
-/* Continuous IQ capture test for the LCD monitor (FPV IQRING), after C5VRX:
- * the dump writer streams without a memory bank (pre-trigger circular mode
+/* Continuous IQ for the LCD monitor's video page (sdr_hw_stream_*; test:
+ * FPV IQRING), after C5VRX: the dump writer streams without a memory bank (pre-trigger circular mode
  * on TX_START, which never fires), MODEM_DIAG carries four bits of I and Q
  * to GPIO-matrix loopback pads, and PARLIO RX samples them at 40 MHz into a
  * cyclic GDMA ring.
@@ -137,10 +137,8 @@ static struct {
     gdma_channel_handle_t ch;
     uint32_t saved[sizeof(iqr_regs) / sizeof(iqr_regs[0])];
     unsigned analog[2];
-    unsigned next;          /* descriptor that fills next */
     uint64_t done;          /* descriptors filled since the start */
     int64_t t0;             /* esp_timer time of byte 0 (kept up to date) */
-    int64_t last;           /* time of the last look */
     int64_t start;          /* esp_timer time of the start, fixed */
     int chan_id;            /* the GDMA channel's number */
 } iqr;
@@ -211,13 +209,12 @@ static const char *iqr_start(unsigned lane, unsigned mode) {
         esp_rom_gpio_connect_out_signal(iqr_pins[k], MODEM_DIAG0_IDX + line, false, false);
     }
     iqr_enable_stream(mode);
-    iqr.next = 0;
     iqr.done = 0;
     gdma_start(iqr.ch, (intptr_t)&d[0]);
     parlio_ll_rx_start_soft_recv(&PARL_IO, true);
     parlio_ll_rx_start(&PARL_IO, true);
     PERIPH_RCC_ATOMIC() { parlio_ll_rx_enable_clock(&PARL_IO, true); }
-    iqr.t0 = iqr.last = iqr.start = esp_timer_get_time();
+    iqr.t0 = iqr.start = esp_timer_get_time();
     return 0;
 }
 
@@ -244,7 +241,6 @@ static uint64_t iqr_written(void) {
     int64_t hi = lo + (int64_t)IQR_NODE / (int64_t)(IQR_RATE_HZ / 1000000u);
     if (now < lo) iqr.t0 -= lo - now;
     else if (now > hi) iqr.t0 += now - hi;
-    iqr.last = now;
     return iqr.done * IQR_NODE;
 }
 
