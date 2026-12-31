@@ -607,7 +607,6 @@ static void measure_and_level() {
         s_view.y_hi = s_view.wf_hi = (float)FPV_FIXED_HI_DB;
     }
     s_view.sweeps_per_s = s_st.period_s > 0 ? 1.0f / s_st.period_s : 0.0f;
-    s_view.rx_errors = s_rx_errors;
     s_view.bat_mv = s_bat_mv;
     s_view.clip_permille = s_clip_permille;
     s_view.have_data = true;

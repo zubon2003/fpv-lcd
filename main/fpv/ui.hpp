@@ -59,7 +59,6 @@ struct UiView {
     float sweeps_per_s = 0;
     int gain = 40;               /* -1 = AGC */
     int snr_db = 18;             /* detection threshold */
-    unsigned rx_errors = 0;
     int bat_mv = 0;                /* 0 unknown, < FPV_BAT_ABSENT_MV: USB */
     int clip_permille = 0;         /* saturated ADC samples: "SAT" on the plot */
     Mode back_mode = MODE_4CH;     /* the group (1CH: where a tap on the readout goes back to) */

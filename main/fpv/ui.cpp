@@ -262,12 +262,6 @@ void Renderer::draw_header(const UiView &v) {
     s.fillTriangle(ax - SX(4), HDR_H / 2 - ah, ax + SX(4), HDR_H / 2 - ah, ax, HDR_H / 2 + ah, C_AXIS);
 
     s.setFont(F_S);
-    if (v.rx_errors) {
-        s.setTextDatum(textdatum_t::middle_left);
-        snprintf(buf, sizeof(buf), "ERR %u", v.rx_errors);
-        s.setTextColor(C_ERR);
-        s.drawString(buf, MODE_X1 + SX(5), HDR_H / 2);
-    }
 
     /* battery: icon and volts, right-aligned before SET */
     if (v.bat_mv != 0) {
