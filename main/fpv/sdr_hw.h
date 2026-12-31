@@ -19,8 +19,9 @@ int sdr_hw_gain_max(void);
 bool sdr_hw_capture(unsigned n, const uint32_t **iq);
 
 /* Continuous IQ test (FPV IQRING, after C5VRX): MODEM_DIAG -> GPIO loopback
- * -> PARLIO RX at 40 MHz into a ~32 KB cyclic ring, for ms. Each byte: Q in
- * bits 0..3 (bit 0 always 0 on this board), I in bits 4..7, sign on top.
+ * (GPIO 2,3,4,5,7,25,27) -> PARLIO RX at 40 MHz into a 48 KB cyclic ring,
+ * for ms. Each byte: I in bits 0..3 (bit 0 always 0 on this board), Q in
+ * bits 4..7, sign on top (C5VRX names them the other way round).
  * lane 0/1/2 = ADC bits {9,8,7,6} / {9,7,6,5} / {9,6,5,4}. NULL: ran, the
  * ring (size bytes) valid until the next capture, valid unbroken bytes from
  * ring[oldest] on (wrapping); else why not. calls: descriptors filled,

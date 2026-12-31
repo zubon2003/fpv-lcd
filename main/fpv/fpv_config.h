@@ -1,7 +1,10 @@
 /* Wiring and defaults for the XIAO ESP32-C5 + Waveshare 3.5inch Capacitive
  * Touch LCD (ST7796S + FT6336U); the cable's pin order is further down.
  *
- * D2/D3 (GPIO25/7) are strapping pins and stay unused. D6/D7 (GPIO11/12) are
+ * D2/D3 (GPIO25/7) are strapping pins and stay off the LCD; the video page
+ * drives them, with GPIO2..5 and 27 (the LED), to loop the receiver's
+ * MODEM_DIAG back into PARLIO (iq_ring.h): nothing may be wired to them.
+ * D6/D7 (GPIO11/12) are
  * the ESP-SDR UART bridge in the stock firmware, which this build disables. */
 #pragma once
 
